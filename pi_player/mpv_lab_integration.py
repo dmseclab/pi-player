@@ -244,12 +244,33 @@ class LabRenderer:
             return False
 
 
+async def owned_worker(fn):
+    """Drain a blocking worker before relinquishing its ownership.
+
+    Cancelling an await of to_thread does not stop the running thread.
+    """
+    task = asyncio.create_task(asyncio.to_thread(fn))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if not task.cancelled():
+            task.exception()
+        raise
+
+
 async def retire():
     global _renderer
     try:
         if _renderer is None:
             return not await asyncio.to_thread(any_mpv)
-        clean = await asyncio.to_thread(_renderer.retire)
+        clean = await owned_worker(_renderer.retire)
         if clean:
             _renderer = None
         return clean
@@ -271,8 +292,9 @@ async def read_message(ws, timeout):
 @app.websocket("/api/player/mpv-lab")
 async def mpv_lab(ws: WebSocket):
     global _renderer
-    if (lab_token() is None or ws.client is None or ws.client.host != "127.0.0.1"
-            or ws.headers.get("origin") != ORIGIN):
+    if (ws.client is None or ws.client.host != "127.0.0.1"
+            or ws.headers.get("origin") != ORIGIN
+            or ws.headers.get("host") != "127.0.0.1:8000"):
         await ws.close(code=1008)
         return
     await ws.accept()
@@ -280,14 +302,14 @@ async def mpv_lab(ws: WebSocket):
         first = await read_message(ws, 3)
         action_label = first.get("action")
         action_label = action_label if action_label in ("start", "check") else "invalid"
-        if not authorized(ws, first.get("token")):
-            LOG.warning("Lab MPV request rejected: action=%s host_match=%s token_match=%s",
-                        action_label, ws.headers.get("host") == "127.0.0.1:8000",
-                        isinstance(first.get("token"), str) and hmac.compare_digest(
-                            (lab_token() or "").encode(), first["token"].encode()))
+        valid_token = authorized(ws, first.get("token"))
+        action = first.get("action")
+        # An obsolete credential may request only a passive clean observation.
+        # It must not cancel playback, retire a renderer or launch anything.
+        if not valid_token and action != "check":
+            LOG.warning("Lab MPV request rejected: action=%s", action_label)
             await ws.close(code=1008)
             return
-        action = first.get("action")
         if action not in ("start", "check"):
             raise ValueError("Unknown action")
         if set(first) != ({"action", "token", "item_id"} if action == "start"
@@ -303,7 +325,12 @@ async def mpv_lab(ws: WebSocket):
         terminal = None
         async with _lock:
             try:
-                if not await retire():
+                if action == "check" and not authorized(ws, first.get("token")):
+                    clean = _renderer is None and not await owned_worker(any_mpv)
+                    terminal = {"state": "disabled" if clean else "unknown", "clean": clean}
+                elif not authorized(ws, first.get("token")):
+                    terminal = {"state": "unknown", "clean": False}
+                elif not await retire():
                     terminal = {"state": "quarantined", "clean": False}
                 elif action == "check":
                     terminal = {"state": "clean", "clean": True}
@@ -311,7 +338,7 @@ async def mpv_lab(ws: WebSocket):
                     if type(first["item_id"]) is not str or len(first["item_id"]) != 36:
                         raise ValueError("Invalid item")
                     _renderer = LabRenderer(first["item_id"])
-                    await asyncio.to_thread(_renderer.launch)
+                    await owned_worker(_renderer.launch)
                     LOG.info("Lab MPV renderer launched")
                     await ws.send_json({"state": "starting"})
                     lease = time.monotonic() + LEASE_SECONDS
@@ -330,7 +357,7 @@ async def mpv_lab(ws: WebSocket):
                         if time.monotonic() >= lease or not authorized(ws, first["token"]):
                             state = "fallback"
                             break
-                        state = await asyncio.to_thread(_renderer.inspect)
+                        state = await owned_worker(_renderer.inspect)
                         if state not in ("starting", "playing"):
                             break
                         if state != last_state or state == "playing":
@@ -343,13 +370,13 @@ async def mpv_lab(ws: WebSocket):
             except Exception as exc:
                 reason = failure_reason(getattr(_renderer, "stage", None), exc)
                 LOG.warning("Lab MPV failed: %s", reason)
-                clean = await retire()
+                clean = await retire() if valid_token and action == "start" else False
                 terminal = {"state": "fallback" if clean else "quarantined",
                             "clean": clean, "reason": reason}
             finally:
                 # On disconnect or cancellation, retire while still owning the lock.
                 # A completed check/retirement needs no second inventory pass.
-                if terminal is None:
+                if terminal is None and valid_token and action == "start":
                     await retire()
         # The client may immediately start its next request on receiving a
         # terminal response. Release ownership before acknowledging cleanup.

@@ -69,7 +69,12 @@ const mpvLab = (() => {
       if (!token) return true;
       for (let i=0;i<10;i++) {
         const result = await exchange('check');
-        if (result.clean === true) return true;
+        if (result.clean === true && result.state === 'disabled') {
+          token = null;
+          try { sessionStorage.removeItem('pi-player-mpv-lab'); } catch (_) {}
+          return true;
+        }
+        if (result.clean === true && result.state === 'clean') return true;
         await new Promise(resolve => setTimeout(resolve, 1000));
       }
       return false;

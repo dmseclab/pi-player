@@ -122,8 +122,8 @@ function playCurrent(){
   if(typeof mpvLab !== 'undefined' && mpvLab.enabled()){
     mpvLab.stop();
     clearTimeout(timer);timer=null;
-    if(stopPdf)stopPdf();stopPdf=null;
-    cleanupCurrentVideo();clearWebsiteReload();closeDirectWindow();
+    // Keep the previous safe display until renderer retirement is verified.
+    clearWebsiteReload();
     mpvTransition=mpvTransition.catch(()=>{}).then(async()=>{
       if(token!==generation)return;
       if(!await mpvLab.clean()){

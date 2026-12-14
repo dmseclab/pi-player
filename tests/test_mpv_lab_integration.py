@@ -43,9 +43,26 @@ class LabIntegrationTests(unittest.TestCase):
     def test_disabled_by_default(self):
         self.token.return_value = None
         with self.assertRaises(WebSocketDisconnect):
-            with self.connect():
-                pass
+            with self.connect() as ws:
+                ws.send_json({"action":"start","token":TOKEN,"item_id":ITEM})
+                ws.receive_json()
         self.factory.assert_not_called()
+
+    def test_stale_token_check_is_passive(self):
+        for current in (None, "b"*64):
+            self.token.return_value = current
+            with self.connect() as ws:
+                ws.send_json({"action":"check","token":TOKEN})
+                self.assertEqual(ws.receive_json(), {"state":"disabled","clean":True})
+        self.factory.assert_not_called()
+
+    def test_stale_token_does_not_retire_or_claim_clean(self):
+        self.token.return_value = None
+        with patch.object(lab, "_renderer", self.renderer):
+            with self.connect() as ws:
+                ws.send_json({"action":"check","token":TOKEN})
+                self.assertEqual(ws.receive_json(), {"state":"unknown","clean":False})
+            self.renderer.retire.assert_not_called()
 
     def test_wrong_token_cannot_spawn(self):
         with self.connect() as ws:
@@ -142,3 +159,43 @@ class RendererTests(unittest.TestCase):
             self.assertTrue(lab.authorized(ws, TOKEN))
             ws.client.host = "192.0.2.1"
             self.assertFalse(lab.authorized(ws, TOKEN))
+
+
+
+class OwnedWorkerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cancelled_launch_drains_before_cleanup(self):
+        import threading
+        entered = threading.Event()
+        release = threading.Event()
+        events = []
+        lock = asyncio.Lock()
+
+        def launch():
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError("test release not received")
+            events.append("spawn")
+
+        async def owner():
+            async with lock:
+                try:
+                    await lab.owned_worker(launch)
+                finally:
+                    events.append("retire")
+
+        task = asyncio.create_task(owner())
+        try:
+            self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+            task.cancel()
+            await asyncio.sleep(0)
+            task.cancel()
+            await asyncio.sleep(0)
+            self.assertTrue(lock.locked())
+            self.assertFalse(task.done())
+            self.assertEqual(events, [])
+        finally:
+            release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 5)
+        self.assertEqual(events, ["spawn", "retire"])
+        self.assertFalse(lock.locked())

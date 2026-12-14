@@ -9,7 +9,7 @@ function fixture(origin,fragment=''){
     message(data){this.onmessage({data:JSON.stringify(data)});}
   }
   const ctx={window:{location:{origin,hash:fragment}},URLSearchParams,
-    sessionStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},
+    sessionStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
     history:{replaceState(){}},WebSocket:Socket,setTimeout,clearTimeout,setInterval,clearInterval};
   vm.createContext(ctx);vm.runInContext(fs.readFileSync(root+'/static/mpv-lab.js','utf8'),ctx);
   return {lab:vm.runInContext('mpvLab',ctx),sockets};
@@ -32,5 +32,12 @@ function fixture(origin,fragment=''){
   assert.equal((await pending).clean,false);assert.equal(sockets[1].sent[1].action,'stop');
   const checking=lab.clean();sockets[2].onopen();sockets[2].message({state:'clean',clean:true});
   assert.equal(await checking,true);
-  console.log('PASS: local-only opt-in, profile eligibility, terminal state, cancellation and cleanup');
+  const obsolete=lab.clean();sockets[3].onopen();
+  sockets[3].message({state:'disabled',clean:true});
+  assert.equal(await obsolete,true);
+  assert.equal(lab.enabled(),false);
+  assert.equal(lab.supports(item),false);
+  assert.equal(await lab.clean(),true);
+  assert.equal(sockets.length,4);
+  console.log('PASS: local-only opt-in, profile eligibility, terminal state, cancellation and verified stale-token disable');
 })().catch(e=>{console.error(e);process.exitCode=1});
