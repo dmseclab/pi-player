@@ -28,6 +28,13 @@ jobs:
           PI_PLAYER_DATA_DIR: ${{ runner.temp }}/pi-player-data
           PI_PLAYER_LOG_DIR: ${{ runner.temp }}/pi-player-logs
         run: python -m unittest discover -s tests -v
+      - name: Run updater harness with required root and rsync
+        run: |
+          test ! -e /etc/systemd/system/getty@tty1.service.d/autologin.conf
+          test ! -e /etc/pi-player/mpv-token
+          test ! -e /etc/pi-player/mpv-lab-token
+          command -v rsync >/dev/null || { sudo apt-get update && sudo apt-get install -y rsync; }
+          sudo "$(command -v python)" -m unittest discover -s tests -p test_update.py -v
       - name: Scan repository and history (redacted)
         run: python deploy/repo-preflight.py
 

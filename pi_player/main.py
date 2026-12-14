@@ -22,9 +22,11 @@ from . import __version__
 from .config import ALLOWED_IMAGE_EXTENSIONS, ALLOWED_IMAGE_MIME_PREFIXES, ASSET_DIR, BASE_DIR, SESSION_COOKIE, TMP_DIR, ensure_runtime_dirs
 from .db import add_asset_to_active_playlist, active_playlist, audit, db, get_setting, init_db, now_iso, row_to_dict, rows_to_dicts, set_setting
 from .health import integrity_report
+from .build_identity import runtime_identity
 from .logging_config import configure_logging
 from .security import create_session, hash_password, read_session, verify_password
 
+BUILD_ID = runtime_identity(BASE_DIR)
 configure_logging(); init_db(); logger=logging.getLogger(__name__)
 try:
     _startup_health=integrity_report()
@@ -66,7 +68,7 @@ def logout(response:Response,user:Annotated[str,Depends(require_user)])->dict[st
 def session(user:Annotated[str,Depends(require_user)])->dict[str,Any]:return {"username":user}
 @app.get("/api/health")
 def health()->dict[str,Any]:
-    report=integrity_report(verify_checksums=False); return {"ok":report["ok"],"version":__version__,"host":socket.gethostname(),"checked_at":report["checked_at"],"missing_assets":len(report["missing_assets"]),"size_mismatch":len(report["size_mismatch"]),"orphan_files":len(report["orphan_files"]),"temp_files":len(report["temp_files"]),"disk_free":report["disk"]["free"]}
+    report=integrity_report(verify_checksums=False); return {"ok":report["ok"],"version":__version__,"build_id":BUILD_ID,"host":socket.gethostname(),"checked_at":report["checked_at"],"missing_assets":len(report["missing_assets"]),"size_mismatch":len(report["size_mismatch"]),"orphan_files":len(report["orphan_files"]),"temp_files":len(report["temp_files"]),"disk_free":report["disk"]["free"]}
 @app.post("/api/health/integrity-check")
 def run_integrity_check(user:Annotated[str,Depends(require_user)])->dict[str,Any]:
     report=integrity_report(verify_checksums=True)

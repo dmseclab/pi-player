@@ -23,6 +23,7 @@ class UpdateTests(unittest.TestCase):
         (self.app/'static/old.js').write_text('old')
         (self.source/'static/new.js').write_text('new')
         (self.source/'deploy/update.sh').write_bytes((ROOT/'deploy/update.sh').read_bytes())
+        (self.source/'pi_player/build_identity.py').write_bytes((ROOT/'pi_player/build_identity.py').read_bytes())
         (self.source/'deploy/video-dependencies.sh').write_text('echo video-dependencies >> "$TEST_LOG"\n')
         (self.app/'.venv/bin').mkdir(parents=True)
         self.data.mkdir();(self.data/'database').write_text('original data')
@@ -42,25 +43,40 @@ os.execv({sys.executable!r},[{sys.executable!r}]+sys.argv[1:])
         executable(self.bin/'systemctl',f'''#!{sys.executable}
 import os,sys
 with open(os.environ['TEST_LOG'],'a') as f:f.write('systemctl '+' '.join(sys.argv[1:])+'\\n')
+if sys.argv[1:]==['restart','getty@tty1.service'] and os.environ.get('FAIL_KIOSK_ONCE'):
+    from pathlib import Path
+    marker=Path(os.environ['TEST_LOG']+'.kiosk-failed')
+    if not marker.exists():
+        marker.touch()
+        sys.exit(1)
 sys.exit(0)
 ''')
         executable(self.bin/'curl',f'''#!{sys.executable}
-import json,os,re
+import json,os,re,runpy
 from pathlib import Path
 version=re.search(r'__version__\\s*=\\s*["\\\']([^"\\\']+)',(Path(os.environ['PI_PLAYER_APP_DIR'])/'pi_player/__init__.py').read_text()).group(1)
-print(json.dumps({{'ok':True,'version':version}}))
+root=Path(os.environ['PI_PLAYER_APP_DIR'])
+result={{'ok':True,'version':version}}
+if (root/'pi_player/build_identity.py').exists():
+    result['build_id']=runpy.run_path(str(root/'pi_player/build_identity.py'))['runtime_identity'](root)
+    if os.environ.get('FAIL_BUILD_ID'):result['build_id']='wrong'
+print(json.dumps(result))
 ''')
-    def run_update(self,*args,fail=False):
-        env={**self.env}
+        executable(self.bin/'sleep','#!/bin/sh\nexit 0\n')
+    def run_update(self,*args,fail=False,extra=None):
+        env={**self.env,**(extra or {})}
         if fail:env['FAIL_INSTALL']='1'
         return subprocess.run(['bash',str(self.source/'deploy/update.sh'),*args],env=env,text=True,capture_output=True)
     def test_success_and_manual_rollback(self):
         result=self.run_update();self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('Update complete: new',result.stdout)
+        self.assertIn('Verified application fingerprint:',result.stdout)
         self.assertTrue((self.app/'static/new.js').exists())
         self.assertFalse((self.app/'static/old.js').exists())
         calls=(self.root/'calls').read_text();self.assertLess(calls.index('video-dependencies'),calls.index('download'));self.assertLess(calls.index('download'),calls.index('systemctl stop'))
         snapshot=next(p for p in (self.root/'backups').iterdir() if (p/'complete').exists())
+        self.assertTrue((snapshot/'artifact-id').is_file())
+        self.assertTrue((snapshot/'activation-state').is_file())
         (self.data/'database').write_text('post-update change')
         result=self.run_update('--rollback',str(snapshot));self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('"old"',(self.app/'pi_player/__init__.py').read_text())
@@ -82,3 +98,18 @@ print(json.dumps({{'ok':True,'version':version}}))
         self.assertFalse((self.app/'static/new.js').exists())
         self.assertEqual((self.data/'database').read_text(),'original data')
         self.assertIn('systemctl start pi-player-api.service',(self.root/'calls').read_text())
+    def test_failure_after_api_restart_restores_health_and_recycles_kiosk(self):
+        result=self.run_update(extra={'FAIL_KIOSK_ONCE':'1'})
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn('Automatic rollback: restored runtime health',result.stderr)
+        self.assertTrue((self.app/'static/old.js').exists())
+        calls=(self.root/'calls').read_text()
+        self.assertEqual(calls.count('systemctl restart getty@tty1.service'),2)
+        self.assertEqual(calls.count('systemctl start pi-player-api.service'),2)
+
+    def test_same_version_wrong_loaded_artifact_is_rejected(self):
+        (self.source/'pi_player/__init__.py').write_text('__version__="old"\n')
+        result=self.run_update(extra={'FAIL_BUILD_ID':'1'})
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn('Automatic rollback: restored runtime health',result.stderr)
+        self.assertTrue((self.app/'static/old.js').exists())

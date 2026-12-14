@@ -6,6 +6,16 @@ APP_DIR="${PI_PLAYER_APP_DIR:-/opt/pi-player-rk}"
 DATA_DIR="${PI_PLAYER_DATA_DIR:-/var/lib/pi-player}"
 BACKUP_ROOT="${PI_PLAYER_BACKUP_ROOT:-/var/backups/pi-player}"
 SOURCE_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+# Never let a rollback silently revive the retired URL-token launcher.
+# Activation changes are an explicit maintenance action, not an updater side effect.
+if [[ -e /etc/pi-player/mpv-lab-token || -L /etc/pi-player/mpv-lab-token ]]; then
+  echo 'Legacy MPV lab opt-in must be safely retired before update or rollback.' >&2
+  exit 1
+fi
+if [[ ${1:-} == --rollback && ( -e /etc/pi-player/mpv-token || -L /etc/pi-player/mpv-token ) ]]; then
+  echo 'Disable supported MPV opt-in before manual rollback.' >&2
+  exit 1
+fi
 WATCHDOG_WAS_ACTIVE=0; HEALTH_WAS_ACTIVE=0
 systemctl is-active --quiet pi-player-watchdog.timer && WATCHDOG_WAS_ACTIVE=1 || true
 systemctl is-active --quiet pi-player-health.timer && HEALTH_WAS_ACTIVE=1 || true
@@ -15,30 +25,77 @@ mkdir -p "$BACKUP_ROOT"; chmod 700 "$BACKUP_ROOT"
 work="$(mktemp -d "$BACKUP_ROOT/.update-XXXXXX")"
 backup=""; changed=0; stopped=0
 resume_timers() {
-  if [[ $WATCHDOG_WAS_ACTIVE == 1 ]]; then systemctl start pi-player-watchdog.timer; fi
-  if [[ $HEALTH_WAS_ACTIVE == 1 ]]; then systemctl start pi-player-health.timer; fi
+  if [[ $WATCHDOG_WAS_ACTIVE == 1 ]]; then systemctl start pi-player-watchdog.timer || return 1; fi
+  if [[ $HEALTH_WAS_ACTIVE == 1 ]]; then systemctl start pi-player-health.timer || return 1; fi
 }
 stop_runtime() {
-  systemctl stop pi-player-watchdog.timer pi-player-health.timer
-  systemctl stop pi-player-watchdog.service pi-player-health.service
-  systemctl stop pi-player-api.service
   stopped=1
+  systemctl stop pi-player-watchdog.timer pi-player-health.timer || return 1
+  systemctl stop pi-player-watchdog.service pi-player-health.service || return 1
+  systemctl stop pi-player-api.service || return 1
+}
+artifact_id() {
+  python3 "$SOURCE_DIR/pi_player/build_identity.py" "$1"
+}
+snapshot_id() {
+  local snapshot="$1" actual
+  [[ -f "$snapshot/complete" && -d "$snapshot/application/.venv" && -d "$snapshot/data" ]] || { echo 'Snapshot is incomplete' >&2; return 1; }
+  actual="$(artifact_id "$snapshot/application")" || return 1
+  if [[ -f "$snapshot/artifact-id" && "$(cat "$snapshot/artifact-id")" != "$actual" ]]; then
+    echo 'Snapshot application fingerprint mismatch' >&2
+    return 1
+  fi
+  printf '%s\n' "$actual"
+}
+verify_installed() {
+  local actual
+  actual="$(artifact_id "$APP_DIR")" || return 1
+  [[ "$actual" == "$1" ]] || { echo 'Installed application fingerprint mismatch' >&2; return 1; }
 }
 restore_snapshot() {
-  local snapshot="$1"
-  [[ -f "$snapshot/complete" && -d "$snapshot/application/.venv" && -d "$snapshot/data" ]] || { echo 'Snapshot is incomplete' >&2; return 1; }
-  rsync -ac --delete "$snapshot/application/" "$APP_DIR/"
-  rsync -ac --delete "$snapshot/data/" "$DATA_DIR/"
+  local snapshot="$1" expected
+  expected="$(snapshot_id "$snapshot")" || return 1
+  rsync -ac --delete "$snapshot/application/" "$APP_DIR/" || return 1
+  rsync -ac --delete "$snapshot/data/" "$DATA_DIR/" || return 1
+  verify_installed "$expected"
+}
+runtime_version() {
+  "$APP_DIR/.venv/bin/python" -c 'import sys;sys.path.insert(0,sys.argv[1]);from pi_player import __version__;print(__version__)' "$APP_DIR"
 }
 health_check() {
-  local expected="$1" response
+  local expected="$1" build="$2" response
   for attempt in $(seq 1 45); do
     if response="$(curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8000/api/health)"; then
-      if printf '%s' "$response" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(not(d.get("ok") and d.get("version")==sys.argv[1]))' "$expected"; then return 0; fi
+      if printf '%s' "$response" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(not(d.get("ok") and d.get("version")==sys.argv[1] and (not sys.argv[2] or d.get("build_id")==sys.argv[2])))' "$expected" "$build"; then return 0; fi
     fi
     sleep 1
   done
   return 1
+}
+verify_running() {
+  local expected build=""
+  expected="$(runtime_version)" || return 1
+  if [[ -f "$APP_DIR/pi_player/build_identity.py" ]]; then
+    build="$(artifact_id "$APP_DIR")" || return 1
+  else
+    echo 'Legacy snapshot: file fingerprint readback verified; health has no loaded build ID.' >&2
+  fi
+  health_check "$expected" "$build"
+}
+sync_host_helpers() {
+  if [[ -f /etc/systemd/system/getty@tty1.service.d/autologin.conf ]]; then
+    install -o root -g root -m 0755 "$APP_DIR/deploy/pi-player-system" /usr/local/sbin/pi-player-system || return 1
+    install -o root -g root -m 0755 "$APP_DIR/deploy/kiosk-session-cleanup.sh" /usr/local/sbin/pi-player-kiosk-cleanup || return 1
+    if ! grep -Fq 'ExecStopPost=/usr/local/sbin/pi-player-kiosk-cleanup' /etc/systemd/system/getty@tty1.service.d/autologin.conf; then
+      printf '\nExecStopPost=/usr/local/sbin/pi-player-kiosk-cleanup\n' >> /etc/systemd/system/getty@tty1.service.d/autologin.conf || return 1
+    fi
+    systemctl daemon-reload || return 1
+  fi
+}
+recycle_kiosk() {
+  if systemctl is-active --quiet getty@tty1.service; then
+    systemctl restart getty@tty1.service || return 1
+  fi
 }
 finish_failure() {
   local result=$?
@@ -46,16 +103,20 @@ finish_failure() {
   set +e
   if [[ $changed == 1 ]]; then
     echo 'Update failed; restoring application and data snapshot.' >&2
-    systemctl stop pi-player-api.service
-    if restore_snapshot "$backup"; then
-      systemctl start pi-player-api.service
-      resume_timers
+    if stop_runtime && restore_snapshot "$backup" && systemctl start pi-player-api.service &&
+       verify_running && sync_host_helpers && recycle_kiosk && resume_timers; then
+      echo 'Automatic rollback: restored runtime health and kiosk relaunch verified.' >&2
     else
-      echo "Restore failed. Services remain stopped; snapshot: $backup" >&2
+      stop_runtime
+      echo "Restore or restored-runtime verification failed. Inspect stopped services; snapshot: $backup" >&2
     fi
   elif [[ $stopped == 1 ]]; then
-    systemctl start pi-player-api.service
-    resume_timers
+    if systemctl start pi-player-api.service && verify_running && recycle_kiosk && resume_timers; then
+      echo 'Original runtime restarted and verified.' >&2
+    else
+      stop_runtime
+      echo 'Original runtime recovery failed; inspect stopped services.' >&2
+    fi
   fi
   rm -rf "$work"
   exit "$result"
@@ -63,7 +124,8 @@ finish_failure() {
 trap finish_failure ERR
 if [[ ${1:-} == --rollback ]]; then
   snapshot="$(realpath "${2:?Provide the snapshot directory}")"
-  [[ "$snapshot" == "$BACKUP_ROOT/"* && -f "$snapshot/complete" ]] || { echo 'Use a completed snapshot under the backup directory' >&2; exit 1; }
+  [[ "$snapshot" == "$BACKUP_ROOT/"* && -f "$snapshot/complete" ]] || { echo 'Use a completed snapshot under the backup directory' >&2; rm -rf "$work"; exit 1; }
+  target_identity="$(snapshot_id "$snapshot")"
 else
   [[ -z ${1:-} ]] || { echo 'Usage: update.sh [--rollback /var/backups/pi-player/snapshot]' >&2; exit 1; }
   # Provision additive OS dependencies before stopping playback. Rollbacks
@@ -73,12 +135,21 @@ else
   "$APP_DIR/.venv/bin/python" -m pip download --disable-pip-version-check -r "$SOURCE_DIR/requirements.txt" -d "$work/wheels"
   for folder in pi_player static deploy; do [[ -d "$SOURCE_DIR/$folder" ]] || exit 1; done
   "$APP_DIR/.venv/bin/python" -m compileall -q "$SOURCE_DIR/pi_player"
+  target_identity="$(artifact_id "$SOURCE_DIR")"
 fi
 stop_runtime
 backup="$BACKUP_ROOT/$(date +%Y%m%d-%H%M%S)-$(basename "$work")"
 mkdir -m 700 "$backup"
 cp -a "$APP_DIR" "$backup/application"
 cp -a "$DATA_DIR" "$backup/data"
+artifact_id "$backup/application" > "$backup/artifact-id"
+# Do not copy credential bytes. Record host opt-in state separately because it
+# is deliberately outside the application/data snapshot.
+if [[ -f /etc/pi-player/mpv-token && ! -L /etc/pi-player/mpv-token ]]; then
+  stat -c 'supported opt-in: present owner=%U group=%G mode=%a' /etc/pi-player/mpv-token > "$backup/activation-state"
+else
+  printf 'supported opt-in: absent or unsafe\n' > "$backup/activation-state"
+fi
 touch "$backup/complete"
 echo "Snapshot: $backup"
 changed=1
@@ -92,26 +163,16 @@ else
   "$APP_DIR/.venv/bin/python" -m pip install --disable-pip-version-check --no-index --find-links "$work/wheels" -r "$APP_DIR/requirements.txt"
   chown -R "$owner" "$APP_DIR"
 fi
-expected="$("$APP_DIR/.venv/bin/python" -c "import sys;sys.path.insert(0,'$APP_DIR');from pi_player import __version__;print(__version__)")"
+verify_installed "$target_identity"
+expected="$(runtime_version)"
 systemctl start pi-player-api.service
-health_check "$expected"
+verify_running
+# The graphical session is the sole kiosk owner; the old system-level kiosk
+# unit remains unused. Do not resume watchdog timers until recovery is checked.
+sync_host_helpers
+recycle_kiosk
 resume_timers
-# Synchronize the privileged helper and tty1 lifecycle hook on existing
-# appliances; normal updates must receive these changes without reinstalling.
-if [[ -f /etc/systemd/system/getty@tty1.service.d/autologin.conf ]]; then
-  install -o root -g root -m 0755 "$APP_DIR/deploy/pi-player-system" /usr/local/sbin/pi-player-system
-  install -o root -g root -m 0755 "$APP_DIR/deploy/kiosk-session-cleanup.sh" /usr/local/sbin/pi-player-kiosk-cleanup
-  if ! grep -Fq 'ExecStopPost=/usr/local/sbin/pi-player-kiosk-cleanup' /etc/systemd/system/getty@tty1.service.d/autologin.conf; then
-    printf '\nExecStopPost=/usr/local/sbin/pi-player-kiosk-cleanup\n' >> /etc/systemd/system/getty@tty1.service.d/autologin.conf
-  fi
-  systemctl daemon-reload
-fi
-# Reload the appliance kiosk after a successful update or rollback so Chromium
-# loads the frontend that matches the verified backend. The tty1 -> labwc
-# session is the sole kiosk owner; pi-player-kiosk.service remains unused.
-if systemctl is-active --quiet getty@tty1.service; then
-  systemctl restart getty@tty1.service
-fi
+echo "Verified application fingerprint: $target_identity"
 changed=0
 rm -rf "$work"
 trap - ERR
