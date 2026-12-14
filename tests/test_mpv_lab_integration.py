@@ -149,9 +149,47 @@ class RendererTests(unittest.TestCase):
     def test_revoked_catalog_cancels(self):
         renderer = lab.LabRenderer(ITEM)
         renderer.proc = MagicMock()
-        renderer.proc.poll.return_value = None
-        with patch.object(lab, "eligible", side_effect=ValueError("revoked")):
+        renderer.proc.returncode = None
+        with patch.object(renderer, "child_exit", return_value=None), \
+                patch.object(lab, "eligible", side_effect=ValueError("revoked")):
             self.assertEqual(renderer.inspect(), "cancelled")
+
+    def test_group_is_signalled_before_reaping_even_if_leader_exited(self):
+        renderer = lab.LabRenderer(ITEM)
+        renderer.proc = MagicMock()
+        renderer.proc.pid = 987654
+        renderer.proc.returncode = None
+        events = []
+        def killpg(pid, sig):
+            self.assertEqual(pid, renderer.proc.pid)
+            events.append(sig)
+            if sig == 0:
+                raise ProcessLookupError()
+        renderer.proc.wait.side_effect = lambda **kw: events.append("reap")
+        with patch.object(renderer, "child_exit", return_value=SimpleNamespace(si_status=0)), \
+                patch.object(lab.os, "killpg", side_effect=killpg), \
+                patch.object(lab, "any_mpv", return_value=False):
+            self.assertTrue(renderer.retire())
+        self.assertEqual(events, [lab.signal.SIGTERM, lab.signal.SIGKILL, "reap", 0])
+
+    def test_reaped_child_never_signals_unanchored_group(self):
+        renderer = lab.LabRenderer(ITEM)
+        renderer.proc = MagicMock()
+        renderer.proc.pid = 987654
+        renderer.proc.returncode = 0
+        with patch.object(lab.os, "killpg", side_effect=ProcessLookupError) as signal_group, \
+                patch.object(lab, "any_mpv", return_value=True):
+            self.assertFalse(renderer.retire())
+        signal_group.assert_called_once_with(987654, 0)
+
+    def test_missing_child_ownership_fails_closed(self):
+        renderer = lab.LabRenderer(ITEM)
+        renderer.proc = MagicMock()
+        renderer.proc.returncode = None
+        with patch.object(renderer, "child_exit", side_effect=ChildProcessError), \
+                patch.object(lab.os, "killpg") as signal_group:
+            self.assertFalse(renderer.retire())
+        signal_group.assert_not_called()
 
     def test_authorization_checks_origin_and_peer(self):
         ws = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"), headers=HEADERS)
@@ -199,3 +237,49 @@ class OwnedWorkerTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(task, 5)
         self.assertEqual(events, ["spawn", "retire"])
         self.assertFalse(lock.locked())
+
+
+
+class HandlerCancellationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cancel_during_actual_handler_launch_retires_late_child(self):
+        import json
+        import threading
+        from unittest.mock import AsyncMock
+        entered = threading.Event()
+        release = threading.Event()
+        events = []
+        lock = asyncio.Lock()
+        renderer = MagicMock()
+        def launch():
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError("test release not received")
+            events.append("spawn")
+        def retire():
+            events.append("retire")
+            return True
+        renderer.launch.side_effect = launch
+        renderer.retire.side_effect = retire
+        ws = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"),
+                             headers=HEADERS, accept=AsyncMock(), close=AsyncMock(),
+                             send_json=AsyncMock(), receive_text=AsyncMock(
+                                 return_value=json.dumps({"action":"start","token":TOKEN,"item_id":ITEM})))
+        with patch.object(lab, "_lock", lock), patch.object(lab, "_renderer", None), \
+                patch.object(lab, "lab_token", return_value=TOKEN), \
+                patch.object(lab, "any_mpv", return_value=False), \
+                patch.object(lab, "LabRenderer", return_value=renderer):
+            task = asyncio.create_task(lab.mpv_lab(ws))
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                task.cancel()
+                await asyncio.sleep(0)
+                self.assertTrue(lock.locked())
+                self.assertIs(lab._renderer, renderer)
+                self.assertEqual(events, [])
+            finally:
+                release.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await asyncio.wait_for(task, 5)
+            self.assertEqual(events, ["spawn", "retire"])
+            self.assertIsNone(lab._renderer)
+            self.assertFalse(lock.locked())

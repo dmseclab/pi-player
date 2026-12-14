@@ -14,6 +14,7 @@ import logging
 import math
 import os
 import re
+import signal
 import socket
 import stat
 import subprocess
@@ -187,10 +188,20 @@ class LabRenderer:
         except (OSError, ValueError, TimeoutError):
             return None
 
+    def child_exit(self):
+        # Observe without reaping: the exact child PID anchors the process
+        # group identity until retirement has finished signalling it.
+        return os.waitid(os.P_PID, self.proc.pid,
+                         os.WEXITED | os.WNOHANG | os.WNOWAIT)
+
     def inspect(self):
-        if self.proc is None or self.proc.poll() is not None:
-            LOG.warning("Lab MPV child exited before completion: code=%s",
-                        None if self.proc is None else self.proc.returncode)
+        if self.proc is None or self.proc.returncode is not None:
+            LOG.warning("Lab MPV child exited before completion")
+            return "fallback"
+        exited = self.child_exit()
+        if exited is not None:
+            LOG.warning("Lab MPV child exited before completion: status=%s",
+                        exited.si_status)
             return "fallback"
         try:
             if eligible(self.item_id) != self.grant:
@@ -219,21 +230,43 @@ class LabRenderer:
         return "playing"
 
     def retire(self):
-        """Reap exact child, require empty group and no remaining UID MPV."""
+        """Retire the owned process group before reaping its identity anchor.
+
+        Never signal an unanchored group or an unrelated MPV from inventory.
+        A surviving or unverified group stays quarantined.
+        """
         try:
             if self.proc is not None:
-                if self.proc.poll() is None:
-                    self.proc.terminate()
+                pid = self.proc.pid
+                if self.proc.returncode is None:
+                    # waitid proves this is still our child, including a zombie.
+                    # No poll()/wait() may reap it before the final group signal.
+                    self.child_exit()
                     try:
-                        self.proc.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        self.proc.kill()
-                        self.proc.wait(timeout=3)
-                try:
-                    os.killpg(self.proc.pid, 0)
-                    return False
-                except ProcessLookupError:
-                    pass
+                        os.killpg(pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                    deadline = time.monotonic() + 3
+                    while self.child_exit() is None and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                    # Even an exited leader can leave descendants in its group.
+                    # The unreaped leader still anchors the numeric identity.
+                    try:
+                        os.killpg(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    self.proc.wait(timeout=3)
+                # After reaping, inventory only: never signal this numeric group
+                # again, because its identity is no longer anchored.
+                deadline = time.monotonic() + 2
+                while True:
+                    try:
+                        os.killpg(pid, 0)
+                    except ProcessLookupError:
+                        break
+                    if time.monotonic() >= deadline:
+                        return False
+                    time.sleep(0.05)
             if any_mpv():
                 return False
             if self.directory is not None:
