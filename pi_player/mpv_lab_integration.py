@@ -1,4 +1,4 @@
-"""Opt-in, same-account laboratory MP4 renderer. No production activation.
+"""Explicitly opted-in same-account MP4 renderer; pending physical acceptance.
 
 One WebSocket owns one playback, and closing it retires the renderer. The
 existing API service owns the child, so systemd also cleans its service cgroup
@@ -15,7 +15,7 @@ import math
 import os
 import re
 import signal
-import socket
+import secrets
 import stat
 import subprocess
 import tempfile
@@ -23,8 +23,10 @@ import time
 import uuid
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import parse_qs
 
-from fastapi import WebSocket, WebSocketDisconnect
+from fastapi import Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import RedirectResponse, Response
 
 from .config import ASSET_DIR
 from .db import db, get_setting
@@ -46,7 +48,12 @@ def failure_reason(stage, exc):
         kind = 'Error'
     errno = getattr(exc, 'errno', None)
     return f'{stage}:{kind}' + (f':errno={errno}' if type(errno) is int else '')
-TOKEN_PATH = Path("/etc/pi-player/mpv-lab-token")
+TOKEN_PATH = Path("/etc/pi-player/mpv-token")
+SESSION_COOKIE = "pi-player-mpv-session"
+MARKER_COOKIE = "pi-player-mpv-enabled"
+CONTROL_PATH = "/api/player/mpv-lab"
+_session_token = None
+_session_root = None
 ORIGIN = "http://127.0.0.1:8000"
 MAX_LAB_BYTES = 64 * 1024 * 1024
 LEASE_SECONDS = 12
@@ -57,13 +64,17 @@ _renderer = None
 def lab_token():
     """Root-owned explicit opt-in; no token means no renderer access."""
     try:
-        if socket.gethostname().split(".")[0] != "pi-player" or os.geteuid() == 0:
+        if os.geteuid() == 0:
             return None
-        fd = os.open(TOKEN_PATH, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        parent = TOKEN_PATH.parent.stat(follow_symlinks=False)
+        if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0 or parent.st_mode & 0o022:
+            return None
+        fd = os.open(TOKEN_PATH, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
         try:
             info = os.fstat(fd)
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
-                    or info.st_mode & 0o037 or info.st_size > 65):
+                    or stat.S_IMODE(info.st_mode) not in (0o400, 0o440, 0o600, 0o640)
+                    or info.st_nlink != 1 or info.st_size > 65):
                 return None
             value = os.read(fd, 66).decode("ascii").strip()
             return value if re.fullmatch("[a-f0-9]{64}", value) else None
@@ -73,8 +84,63 @@ def lab_token():
         return None
 
 
-def authorized(ws, supplied):
+def session_credential():
+    """Only the server-issued session, bound to the still-current root opt-in."""
+    current = lab_token()
+    if current is None or _session_root is None or _session_token is None:
+        return None
+    return _session_token if hmac.compare_digest(current, _session_root) else None
+
+
+@app.post("/api/player/mpv-bootstrap")
+async def mpv_bootstrap(request: Request):
+    """Private file-origin POST from the kiosk launcher; no URL credentials.
+
+    The root token never becomes a browser cookie. Local session credentials
+    are ephemeral, HttpOnly, path scoped and invalid on API restart or opt-out.
+    Same-UID/local-host trust is explicit; this is not OS identity separation.
+    """
+    global _session_token, _session_root
+    if (request.client is None or request.client.host != "127.0.0.1"
+            or request.headers.get("host") != "127.0.0.1:8000"
+            or request.headers.get("origin") != "null"):
+        return Response(status_code=403, headers={"Cache-Control": "no-store"})
+    response = RedirectResponse("/player", status_code=303, headers={
+        "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
     expected = lab_token()
+    if expected is None:
+        return response
+    if request.headers.get("content-type", "").split(";")[0] != "application/x-www-form-urlencoded":
+        return response
+    raw = bytearray()
+    try:
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > 256:
+                return response
+            raw.extend(chunk)
+        fields = parse_qs(raw.decode("ascii"), strict_parsing=True, max_num_fields=1)
+        supplied = fields.get("token", [""])[0]
+    except (ValueError, UnicodeError):
+        return response
+    if (set(fields) != {"token"} or not re.fullmatch("[a-f0-9]{64}", supplied)
+            or not hmac.compare_digest(expected, supplied)
+            or lab_token() != expected):
+        return response
+    _session_token = secrets.token_hex(32)
+    _session_root = expected
+    response.set_cookie(SESSION_COOKIE, _session_token, httponly=True,
+                        samesite="strict", path=CONTROL_PATH)
+    # Non-secret hint only; backend authorization is independent of it.
+    response.set_cookie(MARKER_COOKIE, "1", samesite="strict", path="/player")
+    try:
+        (Path("/run/user") / str(os.geteuid()) / "pi-player-mpv-bootstrap.html").unlink(missing_ok=True)
+    except OSError:
+        LOG.warning("MPV bootstrap file cleanup unavailable")
+    return response
+
+
+def authorized(ws, supplied):
+    expected = session_credential()
     return (expected is not None and type(supplied) is str
             and len(supplied) == 64 and ws.client is not None
             and ws.client.host == "127.0.0.1"
@@ -322,7 +388,7 @@ async def read_message(ws, timeout):
     return body
 
 
-@app.websocket("/api/player/mpv-lab")
+@app.websocket(CONTROL_PATH)
 async def mpv_lab(ws: WebSocket):
     global _renderer
     if (ws.client is None or ws.client.host != "127.0.0.1"
@@ -335,7 +401,7 @@ async def mpv_lab(ws: WebSocket):
         first = await read_message(ws, 3)
         action_label = first.get("action")
         action_label = action_label if action_label in ("start", "check") else "invalid"
-        valid_token = authorized(ws, first.get("token"))
+        valid_token = authorized(ws, ws.cookies.get(SESSION_COOKIE))
         action = first.get("action")
         # An obsolete credential may request only a passive clean observation.
         # It must not cancel playback, retire a renderer or launch anything.
@@ -345,8 +411,8 @@ async def mpv_lab(ws: WebSocket):
             return
         if action not in ("start", "check"):
             raise ValueError("Unknown action")
-        if set(first) != ({"action", "token", "item_id"} if action == "start"
-                          else {"action", "token"}):
+        if set(first) != ({"action", "item_id"} if action == "start"
+                          else {"action"}):
             raise ValueError("Invalid fields")
         if action == "start":
             item = first.get("item_id")
@@ -358,10 +424,10 @@ async def mpv_lab(ws: WebSocket):
         terminal = None
         async with _lock:
             try:
-                if action == "check" and not authorized(ws, first.get("token")):
+                if action == "check" and not authorized(ws, ws.cookies.get(SESSION_COOKIE)):
                     clean = _renderer is None and not await owned_worker(any_mpv)
                     terminal = {"state": "disabled" if clean else "unknown", "clean": clean}
-                elif not authorized(ws, first.get("token")):
+                elif not authorized(ws, ws.cookies.get(SESSION_COOKIE)):
                     terminal = {"state": "unknown", "clean": False}
                 elif not await retire():
                     terminal = {"state": "quarantined", "clean": False}
@@ -387,7 +453,7 @@ async def mpv_lab(ws: WebSocket):
                             lease = time.monotonic() + LEASE_SECONDS
                         except asyncio.TimeoutError:
                             pass
-                        if time.monotonic() >= lease or not authorized(ws, first["token"]):
+                        if time.monotonic() >= lease or not authorized(ws, ws.cookies.get(SESSION_COOKIE)):
                             state = "fallback"
                             break
                         state = await owned_worker(_renderer.inspect)

@@ -1,17 +1,21 @@
-/* Optional local laboratory renderer. The normal player owns all scheduling. */
+/* Optional local MPV renderer. The normal player owns all scheduling. */
 const mpvLab = (() => {
   const origin = 'http://127.0.0.1:8000';
-  let token = null, active = null;
+  let optedIn = false, active = null;
   if (window.location.origin === origin) {
     try {
-      const fragment = new URLSearchParams(window.location.hash.slice(1)).get('mpv-lab');
-      if (/^[a-f0-9]{64}$/.test(fragment || '')) {
-        sessionStorage.setItem('pi-player-mpv-lab', fragment);
+      optedIn = document.cookie.split(';').some(v=>v.trim()==='pi-player-mpv-enabled=1');
+    } catch (_) {}
+    // Previous laboratory launchers stored a reusable secret. Never use it;
+    // remember only that verified cleanup may be needed during migration.
+    try {
+      if (sessionStorage.getItem('pi-player-mpv-lab')) optedIn = true;
+      sessionStorage.removeItem('pi-player-mpv-lab');
+      if (window.location.hash.startsWith('#mpv-lab=')) {
+        optedIn = true;
         history.replaceState(null, '', '/player');
       }
-      token = sessionStorage.getItem('pi-player-mpv-lab');
-      if (!/^[a-f0-9]{64}$/.test(token || '')) token = null;
-    } catch (_) { token = null; }
+    } catch (_) {}
   }
   function exchange(action, item, onState) {
     return new Promise(resolve => {
@@ -32,7 +36,7 @@ const mpvLab = (() => {
       };
       arm();
       ws.onopen = () => {
-        ws.send(JSON.stringify({action, token, ...(item ? {item_id:item.id} : {})}));
+        ws.send(JSON.stringify({action, ...(item ? {item_id:item.id} : {})}));
         if (action === 'start') heartbeat = setInterval(() => {
           if (ws.readyState === 1) ws.send(JSON.stringify({action:'ping'}));
         }, 3000);
@@ -49,8 +53,8 @@ const mpvLab = (() => {
     });
   }
   return {
-    enabled: () => !!token,
-    supports: item => !!token && item.asset_type === 'video' &&
+    enabled: () => optedIn,
+    supports: item => optedIn && item.asset_type === 'video' &&
       item.asset_video_muted && !item.asset_video_loop &&
       item.asset_display_mode === 'fit' && item.asset_mime_type === 'video/mp4' &&
       Number(item.asset_size_bytes) <= 64*1024*1024 && item.asset_file_present !== false,
@@ -66,12 +70,12 @@ const mpvLab = (() => {
       }
     },
     clean: async () => {
-      if (!token) return true;
+      if (!optedIn) return true;
       for (let i=0;i<10;i++) {
         const result = await exchange('check');
         if (result.clean === true && result.state === 'disabled') {
-          token = null;
-          try { sessionStorage.removeItem('pi-player-mpv-lab'); } catch (_) {}
+          optedIn = false;
+          try { document.cookie = 'pi-player-mpv-enabled=; Max-Age=0; Path=/player; SameSite=Strict'; } catch (_) {}
           return true;
         }
         if (result.clean === true && result.state === 'clean') return true;

@@ -12,7 +12,8 @@ from pi_player import mpv_lab_integration as lab
 
 TOKEN = "a" * 64
 ITEM = "12345678-1234-1234-1234-123456789012"
-HEADERS = {"origin": lab.ORIGIN, "host": "127.0.0.1:8000"}
+HEADERS = {"origin": lab.ORIGIN, "host": "127.0.0.1:8000",
+           "cookie": f"{lab.SESSION_COOKIE}={TOKEN}"}
 PATH = "/api/player/mpv-lab"
 
 
@@ -26,7 +27,7 @@ class LabIntegrationTests(unittest.TestCase):
         self.stack.enter_context(patch.object(lab, "_lock", asyncio.Lock()))
         self.stack.enter_context(patch.object(lab, "_renderer", None))
         self.stack.enter_context(patch.object(lab, "any_mpv", return_value=False))
-        self.token = self.stack.enter_context(patch.object(lab, "lab_token", return_value=TOKEN))
+        self.token = self.stack.enter_context(patch.object(lab, "session_credential", return_value=TOKEN))
         self.renderer = MagicMock()
         self.renderer.inspect.return_value = "playing"
         self.renderer.retire.return_value = True
@@ -37,14 +38,14 @@ class LabIntegrationTests(unittest.TestCase):
         return self.client.websocket_connect(PATH, headers=HEADERS)
 
     def start(self, ws):
-        ws.send_json({"action": "start", "token": TOKEN, "item_id": ITEM})
+        ws.send_json({"action": "start", "item_id": ITEM})
         self.assertEqual(ws.receive_json(), {"state": "starting"})
 
     def test_disabled_by_default(self):
         self.token.return_value = None
         with self.assertRaises(WebSocketDisconnect):
             with self.connect() as ws:
-                ws.send_json({"action":"start","token":TOKEN,"item_id":ITEM})
+                ws.send_json({"action":"start","item_id":ITEM})
                 ws.receive_json()
         self.factory.assert_not_called()
 
@@ -52,7 +53,7 @@ class LabIntegrationTests(unittest.TestCase):
         for current in (None, "b"*64):
             self.token.return_value = current
             with self.connect() as ws:
-                ws.send_json({"action":"check","token":TOKEN})
+                ws.send_json({"action":"check"})
                 self.assertEqual(ws.receive_json(), {"state":"disabled","clean":True})
         self.factory.assert_not_called()
 
@@ -60,13 +61,13 @@ class LabIntegrationTests(unittest.TestCase):
         self.token.return_value = None
         with patch.object(lab, "_renderer", self.renderer):
             with self.connect() as ws:
-                ws.send_json({"action":"check","token":TOKEN})
+                ws.send_json({"action":"check"})
                 self.assertEqual(ws.receive_json(), {"state":"unknown","clean":False})
             self.renderer.retire.assert_not_called()
 
     def test_wrong_token_cannot_spawn(self):
-        with self.connect() as ws:
-            ws.send_json({"action": "start", "token": "b"*64, "item_id": ITEM})
+        with self.client.websocket_connect(PATH, headers={**HEADERS, "cookie": f"{lab.SESSION_COOKIE}={'b'*64}"}) as ws:
+            ws.send_json({"action": "start", "item_id": ITEM})
             with self.assertRaises(WebSocketDisconnect):
                 ws.receive_json()
         self.factory.assert_not_called()
@@ -79,7 +80,7 @@ class LabIntegrationTests(unittest.TestCase):
 
     def test_check_does_not_spawn(self):
         with self.connect() as ws:
-            ws.send_json({"action":"check","token":TOKEN})
+            ws.send_json({"action":"check"})
             self.assertEqual(ws.receive_json(), {"state":"clean","clean":True})
         self.factory.assert_not_called()
 
@@ -98,7 +99,7 @@ class LabIntegrationTests(unittest.TestCase):
 
         with patch.object(WebSocket, "send_json", checked_send):
             with self.connect() as ws:
-                ws.send_json({"action":"check","token":TOKEN})
+                ws.send_json({"action":"check"})
                 self.assertEqual(ws.receive_json(), {"state":"clean","clean":True})
                 with self.connect() as playback:
                     self.start(playback)
@@ -131,7 +132,7 @@ class LabIntegrationTests(unittest.TestCase):
             ws.send_json({"action":"stop"})
             self.assertEqual(ws.receive_json(), {"state":"quarantined","clean":False})
         with self.connect() as ws:
-            ws.send_json({"action":"check","token":TOKEN})
+            ws.send_json({"action":"check"})
             self.assertEqual(ws.receive_json(), {"state":"quarantined","clean":False})
         self.factory.assert_called_once()
 
@@ -139,7 +140,7 @@ class LabIntegrationTests(unittest.TestCase):
         self.renderer.stage = "spawn"
         self.renderer.launch.side_effect = OSError(13, "fixture secret must not be returned")
         with self.connect() as ws:
-            ws.send_json({"action":"start","token":TOKEN,"item_id":ITEM})
+            ws.send_json({"action":"start","item_id":ITEM})
             self.assertEqual(ws.receive_json(), {"state":"fallback","clean":True,
                                                   "reason":"spawn:PermissionError:errno=13"})
         self.renderer.retire.assert_called()
@@ -193,7 +194,7 @@ class RendererTests(unittest.TestCase):
 
     def test_authorization_checks_origin_and_peer(self):
         ws = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"), headers=HEADERS)
-        with patch.object(lab, "lab_token", return_value=TOKEN):
+        with patch.object(lab, "session_credential", return_value=TOKEN):
             self.assertTrue(lab.authorized(ws, TOKEN))
             ws.client.host = "192.0.2.1"
             self.assertFalse(lab.authorized(ws, TOKEN))
@@ -261,11 +262,12 @@ class HandlerCancellationTests(unittest.IsolatedAsyncioTestCase):
         renderer.launch.side_effect = launch
         renderer.retire.side_effect = retire
         ws = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"),
-                             headers=HEADERS, accept=AsyncMock(), close=AsyncMock(),
+                             headers=HEADERS, cookies={lab.SESSION_COOKIE:TOKEN},
+                             accept=AsyncMock(), close=AsyncMock(),
                              send_json=AsyncMock(), receive_text=AsyncMock(
-                                 return_value=json.dumps({"action":"start","token":TOKEN,"item_id":ITEM})))
+                                 return_value=json.dumps({"action":"start","item_id":ITEM})))
         with patch.object(lab, "_lock", lock), patch.object(lab, "_renderer", None), \
-                patch.object(lab, "lab_token", return_value=TOKEN), \
+                patch.object(lab, "session_credential", return_value=TOKEN), \
                 patch.object(lab, "any_mpv", return_value=False), \
                 patch.object(lab, "LabRenderer", return_value=renderer):
             task = asyncio.create_task(lab.mpv_lab(ws))
@@ -283,3 +285,40 @@ class HandlerCancellationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(events, ["spawn", "retire"])
             self.assertIsNone(lab._renderer)
             self.assertFalse(lock.locked())
+
+
+class BootstrapTests(unittest.TestCase):
+    def setUp(self):
+        app = FastAPI()
+        app.add_api_route("/api/player/mpv-bootstrap", lab.mpv_bootstrap, methods=["POST"])
+        self.client = TestClient(app, client=("127.0.0.1", 12345))
+        stack = __import__("contextlib").ExitStack()
+        self.addCleanup(stack.close)
+        self.root = stack.enter_context(patch.object(lab, "lab_token", return_value=TOKEN))
+        stack.enter_context(patch.object(lab, "_session_token", None))
+        stack.enter_context(patch.object(lab, "_session_root", None))
+        stack.enter_context(patch.object(lab.Path, "unlink"))
+
+    def post(self, token=TOKEN, origin="null", host="127.0.0.1:8000"):
+        return self.client.post("/api/player/mpv-bootstrap", data={"token": token},
+                                headers={"origin":origin,"host":host}, follow_redirects=False)
+
+    def test_private_bootstrap_and_revocation(self):
+        r = self.post()
+        self.assertEqual(r.status_code, 303)
+        self.assertEqual(r.headers["location"], "/player")
+        self.assertNotIn(TOKEN, r.headers["set-cookie"])
+        self.assertIn("HttpOnly", r.headers["set-cookie"])
+        self.assertIn("SameSite=strict", r.headers["set-cookie"])
+        self.assertEqual(lab.session_credential(), r.cookies[lab.SESSION_COOKIE])
+        self.assertEqual(r.cookies[lab.MARKER_COOKIE], "1")
+        self.root.return_value = None
+        self.assertIsNone(lab.session_credential())
+
+    def test_wrong_origin_host_and_credential_do_not_issue_session(self):
+        self.assertEqual(self.post(origin="https://example.com").status_code, 403)
+        self.assertEqual(self.post(host="example.com").status_code, 403)
+        self.assertNotIn("set-cookie", self.post(token="b"*64).headers)
+        self.root.return_value = None
+        self.assertNotIn("set-cookie", self.post().headers)
+        self.assertIsNone(lab.session_credential())

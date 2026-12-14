@@ -45,13 +45,32 @@ for entry in SingletonLock SingletonSocket SingletonCookie; do
   fi
 done
 
-# Lab-only token is root-provisioned; it is not sent in an HTTP URL.
-if [[ "$URL" == "http://127.0.0.1:8000/player" && "$(hostname -s)" == pi-player && -r /etc/pi-player/mpv-lab-token ]]; then
-  token="$(cat /etc/pi-player/mpv-lab-token)"
-  if [[ "$token" =~ ^[a-f0-9]{64}$ ]]; then
-    URL="$URL#mpv-lab=$token"
+# Explicit opt-in. The browser receives only a private file path, never a
+# reusable credential in its arguments or navigation URL. The local API
+# exchanges the file-origin form POST for an ephemeral HttpOnly session.
+prepare_mpv_bootstrap() (
+  umask 077
+  local runtime="/run/user/$(id -u)" token_file="/etc/pi-player/mpv-token"
+  local mode token tmp destination
+  [[ -d "$runtime" && ! -L "$runtime" && "$(stat -c '%u:%a' "$runtime")" == "$(id -u):700" ]] || return 1
+  destination="$runtime/pi-player-mpv-bootstrap.html"
+  rm -f -- "$destination" || return 1
+  [[ -f "$token_file" && ! -L "$token_file" && -r "$token_file" && "$(stat -c '%u' "$token_file")" == 0 ]] || return 1
+  mode="$(stat -c '%a' "$token_file")" || return 1
+  [[ "$mode" == 400 || "$mode" == 440 || "$mode" == 600 || "$mode" == 640 ]] || return 1
+  token="$(cat "$token_file")" || return 1
+  [[ "$token" =~ ^[a-f0-9]{64}$ ]] || return 1
+  tmp="$(mktemp "$runtime/.pi-player-mpv-bootstrap.XXXXXX")" || return 1
+  if ! printf '%s%s%s\n' '<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><form method="post" action="http://127.0.0.1:8000/api/player/mpv-bootstrap"><input type="hidden" name="token" value="' "$token" '"><button type="submit">Start player</button></form><script>document.forms[0].submit()</script>' > "$tmp"; then
+    rm -f -- "$tmp"; return 1
   fi
   unset token
+  if ! mv -T -- "$tmp" "$destination"; then rm -f -- "$tmp"; return 1; fi
+  printf 'file://%s\n' "$destination"
+)
+if [[ "$URL" == "http://127.0.0.1:8000/player" ]]; then
+  if bootstrap_url="$(prepare_mpv_bootstrap)"; then URL="$bootstrap_url"; fi
+  unset bootstrap_url
 fi
 
 exec "$BROWSER" \
