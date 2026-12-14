@@ -73,10 +73,11 @@ health_check() {
   return 1
 }
 verify_running() {
-  local expected build=""
+  local expected build="" target="$1"
+  verify_installed "$target" || return 1
   expected="$(runtime_version)" || return 1
   if [[ -f "$APP_DIR/pi_player/build_identity.py" ]]; then
-    build="$(artifact_id "$APP_DIR")" || return 1
+    build="$target"
   else
     echo 'Legacy snapshot: file fingerprint readback verified; health has no loaded build ID.' >&2
   fi
@@ -95,6 +96,9 @@ sync_host_helpers() {
 recycle_kiosk() {
   if systemctl is-active --quiet getty@tty1.service; then
     systemctl restart getty@tty1.service || return 1
+    echo 'Kiosk restart command accepted; physical output requires acceptance.'
+  else
+    echo 'No active tty1 kiosk session; no restart requested.'
   fi
 }
 finish_failure() {
@@ -103,15 +107,19 @@ finish_failure() {
   set +e
   if [[ $changed == 1 ]]; then
     echo 'Update failed; restoring application and data snapshot.' >&2
-    if stop_runtime && restore_snapshot "$backup" && systemctl start pi-player-api.service &&
-       verify_running && sync_host_helpers && recycle_kiosk && resume_timers; then
-      echo 'Automatic rollback: restored runtime health and kiosk relaunch verified.' >&2
+    local prior_identity
+    if stop_runtime && prior_identity="$(snapshot_id "$backup")" && restore_snapshot "$backup" &&
+       systemctl start pi-player-api.service && verify_running "$prior_identity" &&
+       sync_host_helpers && recycle_kiosk && resume_timers; then
+      echo 'Automatic rollback: restored runtime health verified; kiosk lifecycle command completed.' >&2
     else
       stop_runtime
       echo "Restore or restored-runtime verification failed. Inspect stopped services; snapshot: $backup" >&2
     fi
   elif [[ $stopped == 1 ]]; then
-    if systemctl start pi-player-api.service && verify_running && recycle_kiosk && resume_timers; then
+    local original_identity
+    if original_identity="$(artifact_id "$APP_DIR")" && systemctl start pi-player-api.service &&
+       verify_running "$original_identity" && recycle_kiosk && resume_timers; then
       echo 'Original runtime restarted and verified.' >&2
     else
       stop_runtime
@@ -166,7 +174,7 @@ fi
 verify_installed "$target_identity"
 expected="$(runtime_version)"
 systemctl start pi-player-api.service
-verify_running
+verify_running "$target_identity"
 # The graphical session is the sole kiosk owner; the old system-level kiosk
 # unit remains unused. Do not resume watchdog timers until recovery is checked.
 sync_host_helpers

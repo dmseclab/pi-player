@@ -314,6 +314,8 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(r.cookies[lab.MARKER_COOKIE], "1")
         self.root.return_value = None
         self.assertIsNone(lab.session_credential())
+        self.root.return_value = TOKEN
+        self.assertIsNone(lab.session_credential(), "revoked session must not revive")
 
     def test_wrong_origin_host_and_credential_do_not_issue_session(self):
         self.assertEqual(self.post(origin="https://example.com").status_code, 403)

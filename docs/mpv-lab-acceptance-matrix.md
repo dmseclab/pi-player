@@ -1,5 +1,7 @@
 # Pi Player — comprehensive lab acceptance matrix (draft)
 
+> Historical checkpoint. The integrated renderer now exists; see [current consolidation](mpv-consolidation.md) and the December corrective increments for the current implementation and remaining gates. Do not treat this earlier prototype's proposed architecture as a production requirement.
+
 **Feature state:** MPV hybrid playback OFF by default. **Production Construction and `main`:** frozen. Test only an approved lab installation on `pi-player`, after a verified snapshot/backup. This checklist is not a deployment authorization.
 
 ## What must not change for operators

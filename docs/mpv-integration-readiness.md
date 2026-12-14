@@ -1,5 +1,7 @@
 # Pi Player — hybrid video engineering checkpoint
 
+> Historical checkpoint. The integrated renderer now exists; see [current consolidation](mpv-consolidation.md) and the December corrective increments for the current implementation and remaining gates. Do not treat this earlier prototype's proposed architecture as a production requirement.
+
 **Branch:** `development` only. **Operating mode:** original Chromium signage; MPV remains disabled. **Protected:** `main`, Construction, existing lab services. No live installation has occurred.
 
 ## Keep the design simple

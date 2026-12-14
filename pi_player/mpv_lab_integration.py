@@ -85,10 +85,15 @@ def lab_token():
 
 def session_credential():
     """Only the server-issued session, bound to the still-current root opt-in."""
+    global _session_token, _session_root
     current = lab_token()
-    if current is None or _session_root is None or _session_token is None:
+    if (current is None or _session_root is None or _session_token is None
+            or not hmac.compare_digest(current, _session_root)):
+        # Once revocation is observed, restoring the old file cannot revive
+        # its browser session. A fresh explicit bootstrap is required.
+        _session_token = _session_root = None
         return None
-    return _session_token if hmac.compare_digest(current, _session_root) else None
+    return _session_token
 
 
 @app.post("/api/player/mpv-bootstrap")
