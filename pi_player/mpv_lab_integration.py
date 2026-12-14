@@ -31,9 +31,8 @@ from fastapi.responses import RedirectResponse, Response
 from .config import ASSET_DIR
 from .db import db, get_setting
 from .main import app
-from .mpv_broker import BrokerError, OpenedMedia
 from .mpv_catalog import lookup_video, check_opened_media
-from .mpv_player import read_reply, renderer_arguments
+from .mpv_runtime import BrokerError, OpenedMedia, read_reply, renderer_arguments
 
 LOG = logging.getLogger('uvicorn.error')
 LAUNCH_STAGES = frozenset({'inventory', 'wayland', 'catalog', 'asset-open',

@@ -1,0 +1,7 @@
+# PP08 consolidation checkpoint — 14 December 2026
+
+The active integration imports only mpv_catalog and mpv_runtime for its MPV-specific shared helpers. The small common module contains the existing broker error/media types, bounded IPC and tested software profile without changing their behavior. The older experimental adapters import the same definitions so their existing regression tests remain useful. Added an active-path import boundary test and a real player.js + MPV frontend stale-opt-in recovery regression.
+
+Candidates for removal after independent validation: mpv_broker, mpv_broker_service, mpv_fd_transport, mpv_handoff, mpv_handover, mpv_lab_gate, mpv_lab_probe, mpv_lab_trial, mpv_owner, mpv_playback_bridge, mpv_player, mpv_process_evidence, mpv_retirement, mpv_scope_launcher, mpv_supervisor, mpv_wayland_switch; inactive broker service/sysusers/staging scripts and associated prototype-only tests/docs. Retain active catalog/WAL, IPC/profile, asset integrity, ownership, lifecycle and regression properties. Review other entrypoints and references before deleting. Do not blindly delete tests or remove prototype evidence before Codex and Scotty validate the active path. The historical code remains available in pinned a94ad3f.
+
+No experimental module/service is activated; no network change. Main and Construction frozen. Final removal and physical acceptance remain outstanding.

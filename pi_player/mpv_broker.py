@@ -13,16 +13,13 @@ import stat
 import struct
 import threading
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from pi_player.mpv_owner import OwnerLease
+from pi_player.mpv_runtime import BrokerError, MediaRecord, OpenedMedia
 
 _EXTENSIONS = {".mp4", ".webm"}
 _MAX_FILENAME = 180
-
-
-class BrokerError(ValueError):
-    """Reject unavailable platform, unauthorized peer, or unsafe media."""
 
 
 @dataclass(frozen=True)
@@ -30,38 +27,6 @@ class Peer:
     pid: int
     uid: int
     gid: int
-
-
-@dataclass(frozen=True)
-class MediaRecord:
-    """Trusted catalog result, not caller-provided JSON or a path argument."""
-    item_id: str
-    filename: str
-    playlist_revision: str
-    enabled: bool
-    video: bool
-
-
-@dataclass
-class OpenedMedia:
-    """Caller owns this FD. It stays pinned to the opened inode until closed."""
-    fd: int = field(repr=False)
-    item_id: str
-    playlist_revision: str
-    owner_epoch: str = field(repr=False)
-    inode: int
-    device: int
-
-    def close(self) -> None:
-        if self.fd >= 0:
-            fd, self.fd = self.fd, -1
-            os.close(fd)
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
-        self.close()
 
 
 def peer_credentials(conn: socket.socket) -> Peer:

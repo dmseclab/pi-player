@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .mpv_fd_transport import ReceivedVideo
-from .mpv_player import renderer_arguments
+from .mpv_runtime import renderer_arguments
 from .mpv_process_evidence import GroupEvidence, inspect_cgroup
 
 

@@ -23,6 +23,7 @@ from pathlib import Path
 
 from .config import ASSET_DIR
 from .mpv_fd_transport import ReceivedVideo
+from .mpv_runtime import read_reply, renderer_arguments
 
 VIDEO_SUFFIXES = frozenset({".mp4", ".webm"})
 
@@ -33,57 +34,6 @@ def validate_video_path(path: str | Path, asset_dir: Path = ASSET_DIR) -> Path:
     if candidate.parent != root or not candidate.is_file() or candidate.suffix.lower() not in VIDEO_SUFFIXES:
         raise ValueError("Not a permitted local video asset")
     return candidate
-
-
-def read_reply(ipc: Path, command: list, *, deadline_seconds: float = 1.0) -> dict:
-    """Ignore unsolicited events and read complete JSON lines until request 1."""
-    deadline = time.monotonic() + deadline_seconds
-    data = bytearray()
-    def remaining():
-        seconds = deadline - time.monotonic()
-        if seconds <= 0:
-            raise TimeoutError("MPV IPC deadline exceeded")
-        return seconds
-
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-        client.settimeout(remaining())
-        client.connect(str(ipc))
-        client.settimeout(remaining())
-        client.sendall((json.dumps({"command": command, "request_id": 1}) + "\n").encode())
-        while True:
-            client.settimeout(remaining())
-            packet = client.recv(4096)
-            if not packet:
-                break
-            data.extend(packet)
-            if len(data) > 65536:
-                raise OSError("MPV IPC reply exceeded 64 KiB")
-            while b"\n" in data:
-                line, _, remainder = data.partition(b"\n")
-                data = bytearray(remainder)
-                try:
-                    parsed = json.loads(line)
-                except (ValueError, UnicodeError) as exc:
-                    raise OSError("Invalid MPV IPC JSON") from exc
-                if not isinstance(parsed, dict):
-                    raise OSError("Invalid MPV IPC response shape")
-                if type(parsed.get("request_id")) is int and parsed["request_id"] == 1:
-                    remaining()  # A late response cannot turn a timed-out read into success.
-                    return parsed
-    raise OSError("No matching MPV IPC response before deadline")
-
-
-def renderer_arguments(*, muted: bool, loop: bool) -> list[str]:
-    """Single tested software-first profile; silent media avoids audio setup."""
-    if type(muted) is not bool or type(loop) is not bool:
-        raise ValueError("Invalid trusted MPV options")
-    return [
-        "--no-config", "--no-terminal", "--profile=fast",
-        "--vo=gpu", "--gpu-api=opengl", "--gpu-context=wayland",
-        "--hwdec=no", "--keep-open=no", "--fullscreen=yes",
-        "--audio=no" if muted else "--mute=no",
-        "--loop-file=inf" if loop else "--loop-file=no",
-    ]
 
 
 class MpvPlayer:

@@ -1,8 +1,8 @@
-"""Offline Phase 2B-2 catalog eligibility against the real Pi Player schema.
+"""Read-only MPV catalog eligibility against the real Pi Player schema.
 
-No API, service or database migration. This is a read-only lookup, NOT a
-complete authorization capability: the future broker must bind an authenticated
-Unix connection and current owner epoch and revalidate at FD handoff.
+Used by the integrated renderer. A catalog grant is not a standalone
+authorization capability; bind it to an authenticated owner and recheck
+the grant and opened descriptor before playback.
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, date, time, timedelta
 
-from pi_player.mpv_broker import BrokerError, MediaRecord
+from pi_player.mpv_runtime import BrokerError, MediaRecord
 from pi_player.db import PLAYBACK_GENERATION_TRIGGER_SQL
 
 
