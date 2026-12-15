@@ -17,3 +17,7 @@ The normal player now optionally requests eligible muted, non-looping fit-mode M
 ## 14 December 2026 corrective engineering
 
 The previous lab hostname/URL-token activation is superseded in the development candidate. See [PP03–04](pp03-pp04-corrections.md), [PP05](pp05-process-retirement.md), [PP06](pp06-activation.md), [PP07](pp07-upgrade-rollback.md) and [PP08](pp08-consolidation.md). The active renderer depends on shared catalog types, IPC and software renderer flags in mpv_runtime.py; it no longer imports the experimental broker or adapter. All new changes remain unaccepted on hardware. Frozen main and Construction remain untouched. Network commissioning remains independently on HOLD.
+
+## 15 December 2026 corrective closeout
+
+PP17–PP23 retain the one integrated MPV child, original API, browser scheduler and existing graphical account. Chromium is independent of the optional MPV package bundle. The retired prototype cluster and staging assets are removed from the current checkout; the historical implementation remains available at `a2a2166`. See [PP17–PP19](pp17-pp19-corrections.md), [PP21](pp21-bootstrap-recovery.md), [PP22](pp22-helper-provenance.md) and [PP23](pp23-removal-register.md). The current [physical acceptance matrix](mpv-lab-acceptance-matrix.md) governs the next lab rehearsal. Independent validation and explicit operator approval remain required before lab deployment. Network commissioning remains HOLD separately.

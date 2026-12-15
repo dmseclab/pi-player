@@ -26,3 +26,10 @@ class RuntimeBoundaryTests(unittest.TestCase):
                 elif isinstance(node, ast.Import):
                     for alias in node.names:
                         self.assertNotIn(alias.name.split(".")[-1], EXPERIMENTS, str(source))
+
+
+    def test_experimental_modules_and_stage_assets_absent(self):
+        for name in EXPERIMENTS:
+            self.assertFalse((ROOT/"pi_player"/(name+".py")).exists(),name)
+        for name in ("pi-player-mpv-broker.lab.service","pi-player-mpv.sysusers.conf","stage-mpv-lab.py"):
+            self.assertFalse((ROOT/"deploy"/name).exists(),name)

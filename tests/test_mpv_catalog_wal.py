@@ -13,7 +13,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from pi_player.db import install_playback_generation, playback_generation_trigger_valid
-from pi_player.mpv_broker import BrokerError
+from pi_player.mpv_runtime import BrokerError
 from pi_player.mpv_catalog import lookup_video
 
 

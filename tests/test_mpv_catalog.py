@@ -11,7 +11,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from pi_player.mpv_catalog import lookup_video, _allowed_schedule, check_opened_media
-from pi_player.mpv_broker import BrokerError, OpenedMedia
+from pi_player.mpv_runtime import BrokerError, OpenedMedia
 from pi_player.db import install_playback_generation
 
 TZ = ZoneInfo("Africa/Johannesburg")
