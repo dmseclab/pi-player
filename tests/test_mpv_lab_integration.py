@@ -340,7 +340,7 @@ class BootstrapTests(unittest.TestCase):
         self.root = stack.enter_context(patch.object(lab, "lab_token", return_value=TOKEN))
         stack.enter_context(patch.object(lab, "_session_token", None))
         stack.enter_context(patch.object(lab, "_session_root", None))
-        stack.enter_context(patch.object(lab.Path, "unlink"))
+        self.unlink = stack.enter_context(patch.object(lab.Path, "unlink"))
         self.prerequisites = stack.enter_context(patch.object(lab, "mpv_prerequisites", return_value=True))
 
     def post(self, token=TOKEN, origin="null", host="127.0.0.1:8000"):
@@ -375,4 +375,12 @@ class BootstrapTests(unittest.TestCase):
         response = self.post()
         self.assertEqual(response.status_code,303)
         self.assertNotIn("set-cookie",response.headers)
+        self.assertIsNone(lab.session_credential())
+
+
+    def test_rejected_local_attempt_consumes_form(self):
+        self.post(origin="https://example.com")
+        self.unlink.assert_not_called()
+        self.post(token="b"*64)
+        self.unlink.assert_called_once_with(missing_ok=True)
         self.assertIsNone(lab.session_credential())

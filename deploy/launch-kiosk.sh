@@ -55,6 +55,7 @@ prepare_mpv_bootstrap() (
   [[ -d "$runtime" && ! -L "$runtime" && "$(stat -c '%u:%a' "$runtime")" == "$(id -u):700" ]] || return 1
   destination="$runtime/pi-player-mpv-bootstrap.html"
   rm -f -- "$destination" || return 1
+  [[ -x /usr/bin/mpv && -x /usr/bin/wlrctl ]] || return 1
   [[ -f "$token_file" && ! -L "$token_file" && -r "$token_file" && "$(stat -c '%u' "$token_file")" == 0 ]] || return 1
   mode="$(stat -c '%a' "$token_file")" || return 1
   [[ "$mode" == 400 || "$mode" == 440 || "$mode" == 600 || "$mode" == 640 ]] || return 1
@@ -68,24 +69,58 @@ prepare_mpv_bootstrap() (
   if ! mv -T -- "$tmp" "$destination"; then rm -f -- "$tmp"; return 1; fi
   printf 'file://%s\n' "$destination"
 )
-if [[ "$URL" == "http://127.0.0.1:8000/player" ]]; then
-  if bootstrap_url="$(prepare_mpv_bootstrap)"; then URL="$bootstrap_url"; fi
-  unset bootstrap_url
+# Both launches use the same Chromium profile and arguments.
+BROWSER_ARGS=(
+  --user-data-dir="$PROFILE_DIR"
+  --kiosk
+  --noerrdialogs
+  --disable-infobars
+  --disable-session-crashed-bubble
+  --disable-popup-blocking
+  --disable-background-networking
+  --disable-component-update
+  --disable-sync
+  --no-first-run
+  --start-maximized
+  --autoplay-policy=no-user-gesture-required
+  --disable-accelerated-video-decode
+  --ozone-platform=wayland
+)
+if [[ "$URL" == "http://127.0.0.1:8000/player" ]] && bootstrap_url="$(prepare_mpv_bootstrap)"; then
+  bootstrap_file="${bootstrap_url#file://}"
+  "$BROWSER" "${BROWSER_ARGS[@]}" "$bootstrap_url" &
+  browser_pid=$!
+  # Bound initial bootstrap only. No additional service or display owner.
+  trap 'rm -f -- "$bootstrap_file"; kill "$browser_pid" 2>/dev/null || true; exit 1' HUP INT TERM
+  for _ in $(seq 1 15); do
+    [[ -e "$bootstrap_file" ]] || { trap - HUP INT TERM; wait "$browser_pid"; exit $?; }
+    kill -0 "$browser_pid" 2>/dev/null || break
+    sleep 1
+  done
+  rm -f -- "$bootstrap_file"
+  kill -TERM "$browser_pid" 2>/dev/null || true
+  for _ in $(seq 1 5); do
+    kill -0 "$browser_pid" 2>/dev/null || break
+    sleep 1
+  done
+  if kill -0 "$browser_pid" 2>/dev/null; then
+    kill -KILL "$browser_pid" 2>/dev/null || true
+    for _ in $(seq 1 5); do
+      kill -0 "$browser_pid" 2>/dev/null || break
+      sleep 1
+    done
+  fi
+  trap - HUP INT TERM
+  if kill -0 "$browser_pid" 2>/dev/null; then
+    echo 'Bootstrap browser retirement unverified; kiosk recovery required' >&2
+    exit 1
+  fi
+  wait "$browser_pid" 2>/dev/null || true
+  # Never open a competing browser if cleanup is uncertain.
+  if pgrep -u "$(id -u)" -x chromium >/dev/null 2>&1; then
+    echo 'Bootstrap browser cleanup unverified; kiosk recovery required' >&2
+    exit 1
+  fi
+  echo 'MPV bootstrap timed out; starting ordinary Chromium signage' >&2
 fi
-
-exec "$BROWSER" \
-  --user-data-dir="$PROFILE_DIR" \
-  --kiosk \
-  --noerrdialogs \
-  --disable-infobars \
-  --disable-session-crashed-bubble \
-  --disable-popup-blocking \
-  --disable-background-networking \
-  --disable-component-update \
-  --disable-sync \
-  --no-first-run \
-  --start-maximized \
-  --autoplay-policy=no-user-gesture-required \
-  --disable-accelerated-video-decode \
-  --ozone-platform=wayland \
-  "$URL"
+exec "$BROWSER" "${BROWSER_ARGS[@]}" "$URL"

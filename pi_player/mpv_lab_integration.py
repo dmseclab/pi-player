@@ -116,36 +116,40 @@ async def mpv_bootstrap(request: Request):
         return Response(status_code=403, headers={"Cache-Control": "no-store"})
     response = RedirectResponse("/player", status_code=303, headers={
         "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
-    expected = lab_token()
-    if expected is None or not mpv_prerequisites():
-        return response
-    if request.headers.get("content-type", "").split(";")[0] != "application/x-www-form-urlencoded":
-        return response
-    raw = bytearray()
     try:
-        async for chunk in request.stream():
-            if len(raw) + len(chunk) > 256:
-                return response
-            raw.extend(chunk)
-        fields = parse_qs(raw.decode("ascii"), strict_parsing=True, max_num_fields=1)
-        supplied = fields.get("token", [""])[0]
-    except (ValueError, UnicodeError):
+        expected = lab_token()
+        if expected is None or not mpv_prerequisites():
+            return response
+        if request.headers.get("content-type", "").split(";")[0] != "application/x-www-form-urlencoded":
+            return response
+        raw = bytearray()
+        try:
+            async for chunk in request.stream():
+                if len(raw) + len(chunk) > 256:
+                    return response
+                raw.extend(chunk)
+            fields = parse_qs(raw.decode("ascii"), strict_parsing=True, max_num_fields=1)
+            supplied = fields.get("token", [""])[0]
+        except (ValueError, UnicodeError):
+            return response
+        if (set(fields) != {"token"} or not re.fullmatch("[a-f0-9]{64}", supplied)
+                or not hmac.compare_digest(expected, supplied)
+                or lab_token() != expected):
+            return response
+        _session_token = secrets.token_hex(32)
+        _session_root = expected
+        response.set_cookie(SESSION_COOKIE, _session_token, httponly=True,
+                            samesite="strict", path=CONTROL_PATH)
+        # Non-secret hint only; backend authorization is independent of it.
+        response.set_cookie(MARKER_COOKIE, "1", samesite="strict", path="/player")
         return response
-    if (set(fields) != {"token"} or not re.fullmatch("[a-f0-9]{64}", supplied)
-            or not hmac.compare_digest(expected, supplied)
-            or lab_token() != expected):
-        return response
-    _session_token = secrets.token_hex(32)
-    _session_root = expected
-    response.set_cookie(SESSION_COOKIE, _session_token, httponly=True,
-                        samesite="strict", path=CONTROL_PATH)
-    # Non-secret hint only; backend authorization is independent of it.
-    response.set_cookie(MARKER_COOKIE, "1", samesite="strict", path="/player")
-    try:
-        (Path("/run/user") / str(os.geteuid()) / "pi-player-mpv-bootstrap.html").unlink(missing_ok=True)
-    except OSError:
-        LOG.warning("MPV bootstrap file cleanup unavailable")
-    return response
+    finally:
+        # A legitimate local attempt consumes the form even when rejected.
+        # If the request cannot reach us, the launcher's deadline removes it.
+        try:
+            (Path("/run/user") / str(os.geteuid()) / "pi-player-mpv-bootstrap.html").unlink(missing_ok=True)
+        except OSError:
+            LOG.warning("MPV bootstrap file cleanup unavailable")
 
 
 def authorized(ws, supplied):
