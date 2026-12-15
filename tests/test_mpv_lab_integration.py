@@ -393,5 +393,7 @@ class BootstrapTests(unittest.TestCase):
         for token in (TOKEN,"b"*64):
             response=self.post(token=token,attempt=attempt)
             self.assertEqual(response.status_code,303)
-            self.assertEqual(response.headers["location"],"/player?startup_attempt="+attempt)
+            expected="/player?startup_attempt="+attempt+("&mpv=off" if token!=TOKEN else "")
+            self.assertEqual(response.headers["location"],expected)
         self.assertEqual(self.post(attempt="invalid").headers["location"],"/player")
+        self.assertEqual(self.post(token="b"*64).headers["location"],"/player?mpv=off")

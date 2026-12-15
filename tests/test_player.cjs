@@ -65,5 +65,29 @@ const run=code=>vm.runInContext(code,context);
   await run('mpvTransition');
   assert.equal(lastImage.src,'/media/image','Verified disabled MPV must resume Chromium image');
   assert.equal(run('mpvLab.enabled()'),false);
-  console.log('PASS: playlist outage continuity, video startup timeout, late callback protection, verified stale-opt-in recovery');
+  // A fresh player document acknowledges only a successfully read playlist.
+  const attempt='b'.repeat(32), reports=[];
+  let good=false;
+  const boot={
+    ...context,window:{...context.window,location:{hostname:'127.0.0.1',search:'?startup_attempt='+attempt}},
+    fetch:async (url,opts)=>{
+      if(url==='/api/player/info')return new Promise(()=>{});
+      if(url==='/api/player/report'){reports.push(JSON.parse(opts.body));return {ok:true};}
+      if(url==='/api/player/playlist'){
+        if(!good)throw new Error('unavailable');
+        return {ok:true,json:async()=>({state:'stopped',items:[],playlist:null})};
+      }
+      return {ok:true,json:async()=>({})};
+    }
+  };
+  vm.createContext(boot);vm.runInContext(fs.readFileSync(root+'/static/player.js','utf8'),boot);
+  await vm.runInContext('loadPlaylist()',boot);
+  await vm.runInContext('reportQueue',boot);
+  assert.ok(reports.some(r=>r.event==='playlist_error'));
+  assert.ok(!reports.some(r=>r.startup_attempt));
+  good=true;
+  await vm.runInContext('loadPlaylist()',boot);
+  await vm.runInContext('reportQueue',boot);
+  assert.ok(reports.some(r=>r.event==='playlist_ok'&&r.startup_attempt===attempt));
+  console.log('PASS: playlist continuity, video startup, late callbacks, stale opt-in recovery and startup acknowledgement');
 })().catch(e=>{console.error(e);process.exitCode=1;});

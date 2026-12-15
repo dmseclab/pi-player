@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 const root=path.resolve(__dirname,'..');
-function fixture(origin,marker=false,fragment=''){
+function fixture(origin,marker=false,fragment='',search=''){
   const storage=new Map(), sockets=[];
   class Socket {
     constructor(url){this.url=url;this.readyState=1;this.sent=[];sockets.push(this);}
@@ -8,7 +8,7 @@ function fixture(origin,marker=false,fragment=''){
     close(){this.readyState=3;}
     message(data){this.onmessage({data:JSON.stringify(data)});}
   }
-  const ctx={window:{location:{origin,hash:fragment}},document:{cookie:marker?'pi-player-mpv-enabled=1':''},URLSearchParams,
+  const ctx={window:{location:{origin,hash:fragment,search}},document:{cookie:marker?'pi-player-mpv-enabled=1':''},URLSearchParams,
     sessionStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
     history:{replaceState(){}},WebSocket:Socket,setTimeout,clearTimeout,setInterval,clearInterval};
   vm.createContext(ctx);vm.runInContext(fs.readFileSync(root+'/static/mpv-lab.js','utf8'),ctx);
@@ -40,5 +40,12 @@ function fixture(origin,marker=false,fragment=''){
   assert.equal(lab.supports(item),false);
   assert.equal(await lab.clean(),true);
   assert.equal(sockets.length,4);
-  console.log('PASS: local-only opt-in, profile eligibility, terminal state, cancellation and verified stale-token disable');
+  const fallback=fixture('http://127.0.0.1:8000',true,'','?mpv=off');
+  assert.equal(fallback.lab.enabled(),true,'Retain cleanup gate for prior MPV session');
+  assert.equal(fallback.lab.supports(item),false,'Never start MPV on fallback');
+  const cleanup=fallback.lab.clean();fallback.sockets[0].onopen();
+  assert.equal(fallback.sockets[0].sent[0].action,'check');
+  fallback.sockets[0].message({state:'clean',clean:true});
+  assert.equal(await cleanup,true);
+  console.log('PASS: local-only opt-in, profile eligibility, cancellation, verified cleanup and Chromium-only fallback');
 })().catch(e=>{console.error(e);process.exitCode=1});

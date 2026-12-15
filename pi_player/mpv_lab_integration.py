@@ -118,7 +118,10 @@ async def mpv_bootstrap(request: Request):
     destination = "/player"
     if re.fullmatch(r"[a-f0-9]{32}", attempt):
         destination += "?startup_attempt=" + attempt
-    response = RedirectResponse(destination, status_code=303, headers={
+    # A rejected POST must not select MPV using a marker left by a prior
+    # successful browser session. The fallback still checks renderer cleanup.
+    rejected = destination + ("&" if "?" in destination else "?") + "mpv=off"
+    response = RedirectResponse(rejected, status_code=303, headers={
         "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
     try:
         expected = lab_token()
@@ -140,6 +143,7 @@ async def mpv_bootstrap(request: Request):
                 or not hmac.compare_digest(expected, supplied)
                 or lab_token() != expected):
             return response
+        response.headers["location"] = destination
         _session_token = secrets.token_hex(32)
         _session_root = expected
         response.set_cookie(SESSION_COOKIE, _session_token, httponly=True,
