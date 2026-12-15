@@ -13,6 +13,7 @@ _lock=Lock()
 _runtime={'asset_id':None,'asset_name':None,'asset_type':None,'phase':'waiting','page':None,
           'last_seen':None,'last_transition':None,'last_progress':None,'playlist_error':None}
 _last_seen=None
+_startup_attempt=None
 _errors=deque(maxlen=20)
 
 class Report(BaseModel):
@@ -20,13 +21,14 @@ class Report(BaseModel):
     asset_id: str | None = Field(default=None,max_length=80)
     page: int | None = Field(default=None,ge=1,le=10000)
     message: str | None = Field(default=None,max_length=500)
+    startup_attempt: str | None = Field(default=None,pattern=r"^[a-f0-9]{32}$")
 
 @app.post('/api/player/report')
 def report(payload:Report,request:Request):
     # A remote admin preview must not claim to be the physical kiosk.
     if not request.client or request.client.host not in {'127.0.0.1','::1','testclient'}:
         raise HTTPException(403,'Kiosk telemetry is local only')
-    global _last_seen
+    global _last_seen, _startup_attempt
     asset=None
     if payload.asset_id:
         with db() as conn:
@@ -46,7 +48,10 @@ def report(payload:Report,request:Request):
             _runtime['phase']='skipping'
             _errors.appendleft({'at':now_iso(),'asset_id':payload.asset_id,'asset_name':asset['name'] if asset else None,'message':payload.message})
         elif payload.event=='playlist_error': _runtime['playlist_error']=payload.message
-        elif payload.event=='playlist_ok': _runtime['playlist_error']=None
+        elif payload.event=='playlist_ok':
+            _runtime['playlist_error']=None
+            if payload.startup_attempt:
+                _startup_attempt=payload.startup_attempt
         elif payload.event=='idle': _runtime.update(phase='idle',asset_id=None,asset_name=None,asset_type=None,page=None)
     return {'ok':True}
 
@@ -64,7 +69,10 @@ def snapshot():
 @app.get('/api/player/watchdog')
 def watchdog_status():
     status=snapshot()
-    return {'stalled':status['stalled'],'heartbeat_age_seconds':status['heartbeat_age_seconds']}
+    with _lock:
+        attempt=_startup_attempt
+    return {'stalled':status['stalled'],'heartbeat_age_seconds':status['heartbeat_age_seconds'],
+            'startup_attempt':attempt}
 
 @app.get('/api/playback/status')
 def playback_status(user:Annotated[str,Depends(require_user)]):

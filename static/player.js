@@ -4,10 +4,13 @@ let directWindow=null, currentVideo=null, videoMonitor=null, videoStartupTimer=n
 let bootSplashUntil=Date.now()+5000, playerInfo=null, generation=0, refreshing=false, currentItem=null;
 let reportQueue=Promise.resolve(), lastProgressReport=0;
 const localKiosk=['127.0.0.1','localhost','[::1]'].includes(window.location.hostname);
+// Non-secret correlation only: this is not an MPV authorization credential.
+const startupAttempt = localKiosk ? (/[?&]startup_attempt=([a-f0-9]{32})(?:&|$)/.exec(window.location.search||'')?.[1]||null) : null;
 function escapeHtml(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[c]));}
 function report(event, message=null, page=null) {
   if(!localKiosk)return;
   const body={event,asset_id:currentItem?.asset_id||null,message:message?String(message).slice(0,500):null,page};
+  if(event==='playlist_ok'&&startupAttempt)body.startup_attempt=startupAttempt;
   reportQueue=reportQueue.catch(()=>{}).then(async()=>{
     try {await fetch('/api/player/report',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(3000)});}catch(_){}
   });

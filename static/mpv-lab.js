@@ -2,6 +2,7 @@
 const mpvLab = (() => {
   const origin = 'http://127.0.0.1:8000';
   let optedIn = false, active = null;
+  const chromiumOnly = /(?:^|[?&])mpv=off(?:&|$)/.test(window.location.search||'');
   if (window.location.origin === origin) {
     try {
       optedIn = document.cookie.split(';').some(v=>v.trim()==='pi-player-mpv-enabled=1');
@@ -54,7 +55,7 @@ const mpvLab = (() => {
   }
   return {
     enabled: () => optedIn,
-    supports: item => optedIn && item.asset_type === 'video' &&
+    supports: item => !chromiumOnly && optedIn && item.asset_type === 'video' &&
       item.asset_video_muted && !item.asset_video_loop &&
       item.asset_display_mode === 'fit' && item.asset_mime_type === 'video/mp4' &&
       Number(item.asset_size_bytes) <= 64*1024*1024 && item.asset_file_present !== false,

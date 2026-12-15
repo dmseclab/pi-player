@@ -343,8 +343,10 @@ class BootstrapTests(unittest.TestCase):
         self.unlink = stack.enter_context(patch.object(lab.Path, "unlink"))
         self.prerequisites = stack.enter_context(patch.object(lab, "mpv_prerequisites", return_value=True))
 
-    def post(self, token=TOKEN, origin="null", host="127.0.0.1:8000"):
-        return self.client.post("/api/player/mpv-bootstrap", data={"token": token},
+    def post(self, token=TOKEN, origin="null", host="127.0.0.1:8000", attempt=None):
+        path="/api/player/mpv-bootstrap"
+        if attempt is not None: path+="?attempt="+attempt
+        return self.client.post(path, data={"token": token},
                                 headers={"origin":origin,"host":host}, follow_redirects=False)
 
     def test_private_bootstrap_and_revocation(self):
@@ -384,3 +386,12 @@ class BootstrapTests(unittest.TestCase):
         self.post(token="b"*64)
         self.unlink.assert_called_once_with(missing_ok=True)
         self.assertIsNone(lab.session_credential())
+
+
+    def test_bootstrap_redirect_correlates_accepted_and_rejected_navigation(self):
+        attempt="a"*32
+        for token in (TOKEN,"b"*64):
+            response=self.post(token=token,attempt=attempt)
+            self.assertEqual(response.status_code,303)
+            self.assertEqual(response.headers["location"],"/player?startup_attempt="+attempt)
+        self.assertEqual(self.post(attempt="invalid").headers["location"],"/player")

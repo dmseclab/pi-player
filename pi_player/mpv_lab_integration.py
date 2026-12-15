@@ -114,7 +114,11 @@ async def mpv_bootstrap(request: Request):
             or request.headers.get("host") != "127.0.0.1:8000"
             or request.headers.get("origin") != "null"):
         return Response(status_code=403, headers={"Cache-Control": "no-store"})
-    response = RedirectResponse("/player", status_code=303, headers={
+    attempt = request.query_params.get("attempt", "")
+    destination = "/player"
+    if re.fullmatch(r"[a-f0-9]{32}", attempt):
+        destination += "?startup_attempt=" + attempt
+    response = RedirectResponse(destination, status_code=303, headers={
         "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
     try:
         expected = lab_token()
