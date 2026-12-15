@@ -25,7 +25,7 @@ class UpdateTests(unittest.TestCase):
         (self.source/'static/new.js').write_text('new')
         (self.source/'deploy/update.sh').write_bytes((ROOT/'deploy/update.sh').read_bytes())
         (self.source/'pi_player/build_identity.py').write_bytes((ROOT/'pi_player/build_identity.py').read_bytes())
-        (self.source/'deploy/video-dependencies.sh').write_text('echo video-dependencies >> "$TEST_LOG"\n')
+        (self.source/'deploy/video-dependencies.sh').write_text('printf "video-dependencies %s\\n" "$*" >> "$TEST_LOG"\n')
         (self.app/'.venv/bin').mkdir(parents=True)
         self.data.mkdir();(self.data/'database').write_text('original data')
         self.bin.mkdir()
@@ -68,7 +68,7 @@ print(json.dumps(result))
 ''')
         executable(self.bin/'sleep','#!/bin/sh\nexit 0\n')
     def run_update(self,*args,fail=False,extra=None):
-        env={**self.env,**(extra or {})}
+        env={**self.env,'PI_PLAYER_MPV_DEPS':'0',**(extra or {})}
         if fail:env['FAIL_INSTALL']='1'
         return subprocess.run(['bash',str(self.source/'deploy/update.sh'),*args],env=env,text=True,capture_output=True)
     def test_success_and_manual_rollback(self):
@@ -176,3 +176,28 @@ print(json.dumps(result))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertEqual(app_file.stat().st_uid,0)
         self.assertEqual(app_file.stat().st_mode & 0o022,0)
+
+
+    def test_optional_package_provisioning_is_explicit(self):
+        # Only the isolated dependency stub is invoked; no package manager.
+        deps=self.source/'deploy/video-dependencies.sh'
+        deps.write_text('echo "video-dependencies $*" >> "$TEST_LOG"\n'
+                        'if [[ "$*" == *--mpv* ]]; then exit 7; fi\n')
+        # Substitute the token path in the copied updater only, never /etc.
+        updater=self.source/'deploy/update.sh'
+        token=self.root/'opt-in'
+        updater.write_text(updater.read_text().replace('/etc/pi-player/mpv-token',str(token)))
+        for kind in ('absent','invalid','dangling'):
+            with self.subTest(kind=kind):
+                token.unlink(missing_ok=True)
+                if kind=='invalid': token.write_text('invalid')
+                if kind=='dangling': token.symlink_to(self.root/'missing')
+                result=self.run_update()
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        calls=(self.root/'calls')
+        self.assertNotIn('video-dependencies --mpv',calls.read_text())
+        calls.write_text('')
+        result=self.run_update(extra={'PI_PLAYER_MPV_DEPS':'1'})
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn('video-dependencies --mpv',calls.read_text())
+        self.assertNotIn('systemctl stop',calls.read_text())

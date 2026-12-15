@@ -178,9 +178,10 @@ if [[ ${1:-} == --rollback ]]; then
   trusted_deploy="$snapshot/application/deploy"
 else
   [[ -z ${1:-} ]] || { echo 'Usage: update.sh [--rollback /var/backups/pi-player/snapshot]' >&2; exit 1; }
-  # Provision additive OS dependencies before stopping playback. Rollbacks
-  # intentionally retain these packages; they do not activate MPV.
-  if [[ -e /etc/pi-player/mpv-token || -L /etc/pi-player/mpv-token ]]; then
+  # Match the installer's explicit package provisioning policy. A token
+  # path (valid or invalid) is not a package installation request.
+  # Rollback retains additive OS packages and never enables MPV.
+  if [[ "${PI_PLAYER_MPV_DEPS:-0}" == 1 ]]; then
     bash "$SOURCE_DIR/deploy/video-dependencies.sh" --mpv
   else
     bash "$SOURCE_DIR/deploy/video-dependencies.sh"
