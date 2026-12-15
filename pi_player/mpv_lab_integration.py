@@ -347,14 +347,14 @@ class LabRenderer:
             return False
 
 
-async def owned_worker(fn):
+async def owned_worker(fn, *, completed=None):
     """Drain a blocking worker before relinquishing its ownership.
 
     Cancelling an await of to_thread does not stop the running thread.
     """
     task = asyncio.create_task(asyncio.to_thread(fn))
     try:
-        return await asyncio.shield(task)
+        result = await asyncio.shield(task)
     except asyncio.CancelledError:
         while not task.done():
             try:
@@ -363,9 +363,12 @@ async def owned_worker(fn):
                 continue
             except Exception:
                 break
-        if not task.cancelled():
-            task.exception()
+        if not task.cancelled() and task.exception() is None and completed is not None:
+            completed(task.result())
         raise
+    if completed is not None:
+        completed(result)
+    return result
 
 
 async def retire():
@@ -373,10 +376,16 @@ async def retire():
     try:
         if _renderer is None:
             return not await asyncio.to_thread(any_mpv)
-        clean = await owned_worker(_renderer.retire)
-        if clean:
-            _renderer = None
-        return clean
+        renderer = _renderer
+
+        def commit_retirement(clean):
+            global _renderer
+            # The caller still owns the lock, even during cancellation.
+            # Never clear an uncertain or different renderer.
+            if clean is True and _renderer is renderer:
+                _renderer = None
+
+        return await owned_worker(renderer.retire, completed=commit_retirement)
     except Exception as exc:
         LOG.warning("Lab MPV cleanup unverified: %s", type(exc).__name__)
         return False

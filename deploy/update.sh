@@ -16,7 +16,8 @@ if [[ ${1:-} == --rollback && ( -e /etc/pi-player/mpv-token || -L /etc/pi-player
   echo 'Disable supported MPV opt-in before manual rollback.' >&2
   exit 1
 fi
-WATCHDOG_WAS_ACTIVE=0; HEALTH_WAS_ACTIVE=0
+WATCHDOG_WAS_ACTIVE=0; HEALTH_WAS_ACTIVE=0; KIOSK_WAS_ACTIVE=0
+systemctl is-active --quiet getty@tty1.service && KIOSK_WAS_ACTIVE=1 || true
 systemctl is-active --quiet pi-player-watchdog.timer && WATCHDOG_WAS_ACTIVE=1 || true
 systemctl is-active --quiet pi-player-health.timer && HEALTH_WAS_ACTIVE=1 || true
 [[ -x "$APP_DIR/.venv/bin/python" && -d "$DATA_DIR" ]] || { echo 'Installed runtime or data directory not found' >&2; exit 1; }
@@ -59,6 +60,15 @@ restore_snapshot() {
   rsync -ac --delete "$snapshot/data/" "$DATA_DIR/" || return 1
   verify_installed "$expected"
 }
+clear_application_bytecode() {
+  # Do not follow symlinks. Remove both directory caches and legacy .pyc files.
+  find -P "$APP_DIR/pi_player" -name __pycache__ -prune -exec rm -rf -- {} + || return 1
+  find -P "$APP_DIR/pi_player" \( -name '*.pyc' -o -name '*.pyo' \) ! -type d -delete || return 1
+}
+start_api() {
+  clear_application_bytecode || return 1
+  systemctl start pi-player-api.service
+}
 runtime_version() {
   "$APP_DIR/.venv/bin/python" -c 'import sys;sys.path.insert(0,sys.argv[1]);from pi_player import __version__;print(__version__)' "$APP_DIR"
 }
@@ -94,9 +104,10 @@ sync_host_helpers() {
   fi
 }
 recycle_kiosk() {
-  if systemctl is-active --quiet getty@tty1.service; then
+  if [[ $KIOSK_WAS_ACTIVE == 1 ]]; then
     systemctl restart getty@tty1.service || return 1
-    echo 'Kiosk restart command accepted; physical output requires acceptance.'
+    systemctl is-active --quiet getty@tty1.service || return 1
+    echo 'Expected kiosk unit active; physical output requires acceptance.'
   else
     echo 'No active tty1 kiosk session; no restart requested.'
   fi
@@ -109,21 +120,34 @@ finish_failure() {
     echo 'Update failed; restoring application and data snapshot.' >&2
     local prior_identity
     if stop_runtime && prior_identity="$(snapshot_id "$backup")" && restore_snapshot "$backup" &&
-       systemctl start pi-player-api.service && verify_running "$prior_identity" &&
-       sync_host_helpers && recycle_kiosk && resume_timers; then
-      echo 'Automatic rollback: restored runtime health verified; kiosk lifecycle command completed.' >&2
+       start_api && verify_running "$prior_identity" && sync_host_helpers; then
+      if recycle_kiosk && resume_timers; then
+        echo 'Automatic rollback: restored runtime health verified; kiosk lifecycle command completed.' >&2
+      else
+        systemctl stop pi-player-watchdog.timer pi-player-health.timer
+        echo "Restored API healthy but kiosk/timer recovery failed. Inspect kiosk; snapshot: $backup" >&2
+        result=2
+      fi
     else
       stop_runtime
       echo "Restore or restored-runtime verification failed. Inspect stopped services; snapshot: $backup" >&2
+      result=2
     fi
   elif [[ $stopped == 1 ]]; then
     local original_identity
-    if original_identity="$(artifact_id "$APP_DIR")" && systemctl start pi-player-api.service &&
-       verify_running "$original_identity" && recycle_kiosk && resume_timers; then
-      echo 'Original runtime restarted and verified.' >&2
+    if original_identity="$(artifact_id "$APP_DIR")" && start_api &&
+       verify_running "$original_identity"; then
+      if recycle_kiosk && resume_timers; then
+        echo 'Original runtime restarted and verified.' >&2
+      else
+        systemctl stop pi-player-watchdog.timer pi-player-health.timer
+        echo 'Original API healthy but kiosk/timer recovery failed.' >&2
+        result=2
+      fi
     else
       stop_runtime
       echo 'Original runtime recovery failed; inspect stopped services.' >&2
+      result=2
     fi
   fi
   rm -rf "$work"
@@ -172,8 +196,9 @@ else
   chown -R "$owner" "$APP_DIR"
 fi
 verify_installed "$target_identity"
+clear_application_bytecode
 expected="$(runtime_version)"
-systemctl start pi-player-api.service
+start_api
 verify_running "$target_identity"
 # The graphical session is the sole kiosk owner; the old system-level kiosk
 # unit remains unused. Do not resume watchdog timers until recovery is checked.

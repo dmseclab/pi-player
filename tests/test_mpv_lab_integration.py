@@ -287,6 +287,49 @@ class HandlerCancellationTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(lock.locked())
 
 
+    async def test_cancelled_authenticated_check_commits_retirement(self):
+        import threading
+        from unittest.mock import AsyncMock
+        for clean in (True, False):
+            with self.subTest(clean=clean):
+                entered, release = threading.Event(), threading.Event()
+                renderer, lock = MagicMock(), asyncio.Lock()
+                def retire():
+                    entered.set()
+                    if not release.wait(5):
+                        raise TimeoutError("fixture")
+                    return clean
+                renderer.retire.side_effect = retire
+                def socket():
+                    return SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"),
+                        headers=HEADERS, cookies={lab.SESSION_COOKIE:TOKEN},
+                        accept=AsyncMock(), close=AsyncMock(), send_json=AsyncMock(),
+                        receive_text=AsyncMock(return_value='{"action":"check"}'))
+                with patch.object(lab, "_lock", lock), patch.object(lab, "_renderer", renderer), \
+                        patch.object(lab, "session_credential", return_value=TOKEN) as credential, \
+                        patch.object(lab, "any_mpv", return_value=False):
+                    task = asyncio.create_task(lab.mpv_lab(socket()))
+                    try:
+                        self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                        for _ in range(4):
+                            task.cancel()
+                            await asyncio.sleep(0)
+                            self.assertTrue(lock.locked())
+                            self.assertIs(lab._renderer, renderer)
+                    finally:
+                        release.set()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await asyncio.wait_for(task, 5)
+                    self.assertFalse(lock.locked())
+                    self.assertIs(lab._renderer, None if clean else renderer)
+                    credential.return_value = None
+                    passive = socket()
+                    await lab.mpv_lab(passive)
+                    passive.send_json.assert_awaited_once_with(
+                        {"state":"disabled" if clean else "unknown", "clean":clean})
+                    renderer.retire.assert_called_once()
+
+
 class BootstrapTests(unittest.TestCase):
     def setUp(self):
         app = FastAPI()

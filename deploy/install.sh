@@ -10,6 +10,9 @@ systemctl enable --now ssh seatd
 mkdir -p "$APP_DIR" "$DATA_DIR/assets" "$DATA_DIR/tmp" "$LOG_DIR" /etc/pi-player
 rsync -a --delete --exclude ".git" --exclude ".venv" --exclude "data" --exclude "*.tar.gz" ./ "$APP_DIR"/
 python3 -m venv "$APP_DIR/.venv"; "$APP_DIR/.venv/bin/pip" install --upgrade pip; "$APP_DIR/.venv/bin/pip" install -r "$APP_DIR/requirements.txt"; chown -R "$APP_USER:$APP_USER" "$APP_DIR" "$DATA_DIR" "$LOG_DIR"
+# The installed source may replace same-timestamp Python modules.
+find -P "$APP_DIR/pi_player" -name __pycache__ -prune -exec rm -rf -- {} +
+find -P "$APP_DIR/pi_player" \( -name '*.pyc' -o -name '*.pyo' \) ! -type d -delete
 # The kiosk is owned exclusively by the tty1 -> labwc graphical session below.
 # Do not install/enable pi-player-kiosk.service as a second Chromium owner.
 for unit in pi-player-api.service pi-player-health.service; do sed "s/^User=pi$/User=$APP_USER/; s/^Group=pi$/Group=$APP_USER/; s#/home/pi/#/home/$APP_USER/#g" "$APP_DIR/deploy/$unit" > "/etc/systemd/system/$unit"; done

@@ -1,0 +1,3 @@
+# PP17–PP19 — 15 December 2026
+
+Development only. Addresses PP09-01 (commit verified retirement before cancellation leaves ownership), PP09-02 (discard installed application bytecode on install, update and paired restore), and PP10 kiosk recovery blocker (capture expected tty1 state, check activity before resuming timers). A restored healthy API remains available for operator recovery when the kiosk cannot be restored; recovery exits 2 and timers remain stopped. A headless installation is not started. Added focused repeated-cancellation, equal-timestamp executable behavior and stateful kiosk tests. Independent validation and physical display acceptance remain mandatory. No device contact or production changes.

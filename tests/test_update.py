@@ -1,4 +1,5 @@
 import os
+import py_compile
 import shutil
 import subprocess
 import sys
@@ -43,12 +44,15 @@ os.execv({sys.executable!r},[{sys.executable!r}]+sys.argv[1:])
         executable(self.bin/'systemctl',f'''#!{sys.executable}
 import os,sys
 with open(os.environ['TEST_LOG'],'a') as f:f.write('systemctl '+' '.join(sys.argv[1:])+'\\n')
-if sys.argv[1:]==['restart','getty@tty1.service'] and os.environ.get('FAIL_KIOSK_ONCE'):
-    from pathlib import Path
-    marker=Path(os.environ['TEST_LOG']+'.kiosk-failed')
-    if not marker.exists():
+from pathlib import Path
+marker=Path(os.environ['TEST_LOG']+'.kiosk-failed')
+if sys.argv[1:]==['is-active','--quiet','getty@tty1.service']:
+    sys.exit(1 if marker.exists() or os.environ.get('HEADLESS') else 0)
+if sys.argv[1:]==['restart','getty@tty1.service']:
+    if os.environ.get('FAIL_KIOSK_ALWAYS') or (os.environ.get('FAIL_KIOSK_ONCE') and not marker.exists()):
         marker.touch()
         sys.exit(1)
+    marker.unlink(missing_ok=True)
 sys.exit(0)
 ''')
         executable(self.bin/'curl',f'''#!{sys.executable}
@@ -113,3 +117,45 @@ print(json.dumps(result))
         self.assertNotEqual(result.returncode,0)
         self.assertIn('Automatic rollback: restored runtime health',result.stderr)
         self.assertTrue((self.app/'static/old.js').exists())
+
+
+    def test_failed_kiosk_recovery_keeps_timers_stopped(self):
+        result=self.run_update(extra={'FAIL_KIOSK_ALWAYS':'1'})
+        self.assertEqual(result.returncode,2,result.stdout+result.stderr)
+        self.assertIn('Restored API healthy but kiosk/timer recovery failed',result.stderr)
+        calls=(self.root/'calls').read_text()
+        self.assertEqual(calls.count('systemctl restart getty@tty1.service'),2)
+        self.assertNotIn('systemctl start pi-player-watchdog.timer',calls)
+        self.assertNotIn('systemctl start pi-player-health.timer',calls)
+        self.assertTrue((self.app/'static/old.js').exists())
+
+    def test_headless_update_does_not_start_kiosk(self):
+        result=self.run_update(extra={'HEADLESS':'1'})
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertNotIn('systemctl restart getty@tty1.service',(self.root/'calls').read_text())
+
+    def test_equal_timestamp_bytecode_removed_on_update_and_restore(self):
+        def write_probe(root,value):
+            probe=root/'pi_player/probe.py'
+            probe.write_text(f'VALUE={value!r}\n')
+            os.utime(probe,(1700000000,1700000000))
+            return probe
+        old=write_probe(self.app,'old')
+        write_probe(self.source,'new')
+        py_compile.compile(str(old),doraise=True)
+        def loaded():
+            return subprocess.check_output([sys.executable,'-c',
+                'import sys;sys.path.insert(0,sys.argv[1]);from pi_player.probe import VALUE;print(VALUE)',
+                str(self.app)],text=True).strip()
+        self.assertEqual(loaded(),'old')
+        result=self.run_update()
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertEqual(loaded(),'new')
+        snapshot=next(p for p in (self.root/'backups').iterdir() if (p/'complete').exists())
+        # The snapshot's source is old but its cached code says new.
+        cached=write_probe(snapshot/'application','new')
+        py_compile.compile(str(cached),doraise=True)
+        write_probe(snapshot/'application','old')
+        result=self.run_update('--rollback',str(snapshot))
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertEqual(loaded(),'old')
