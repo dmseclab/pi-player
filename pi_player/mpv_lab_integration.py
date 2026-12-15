@@ -83,6 +83,11 @@ def lab_token():
         return None
 
 
+def mpv_prerequisites():
+    """Match the actual binaries used by the active renderer."""
+    return all(os.access(path, os.X_OK) for path in ("/usr/bin/mpv", "/usr/bin/wlrctl"))
+
+
 def session_credential():
     """Only the server-issued session, bound to the still-current root opt-in."""
     global _session_token, _session_root
@@ -112,7 +117,7 @@ async def mpv_bootstrap(request: Request):
     response = RedirectResponse("/player", status_code=303, headers={
         "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
     expected = lab_token()
-    if expected is None:
+    if expected is None or not mpv_prerequisites():
         return response
     if request.headers.get("content-type", "").split(";")[0] != "application/x-www-form-urlencoded":
         return response
@@ -204,6 +209,8 @@ class LabRenderer:
         self.stage = 'inventory'
 
     def launch(self):
+        if not mpv_prerequisites():
+            raise OSError("Optional MPV prerequisites unavailable")
         if any_mpv():
             raise RuntimeError("Another MPV process exists")
         self.stage = 'wayland'

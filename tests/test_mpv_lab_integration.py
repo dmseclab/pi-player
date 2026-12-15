@@ -341,6 +341,7 @@ class BootstrapTests(unittest.TestCase):
         stack.enter_context(patch.object(lab, "_session_token", None))
         stack.enter_context(patch.object(lab, "_session_root", None))
         stack.enter_context(patch.object(lab.Path, "unlink"))
+        self.prerequisites = stack.enter_context(patch.object(lab, "mpv_prerequisites", return_value=True))
 
     def post(self, token=TOKEN, origin="null", host="127.0.0.1:8000"):
         return self.client.post("/api/player/mpv-bootstrap", data={"token": token},
@@ -366,4 +367,12 @@ class BootstrapTests(unittest.TestCase):
         self.assertNotIn("set-cookie", self.post(token="b"*64).headers)
         self.root.return_value = None
         self.assertNotIn("set-cookie", self.post().headers)
+        self.assertIsNone(lab.session_credential())
+
+
+    def test_missing_optional_renderer_does_not_issue_session(self):
+        self.prerequisites.return_value = False
+        response = self.post()
+        self.assertEqual(response.status_code,303)
+        self.assertNotIn("set-cookie",response.headers)
         self.assertIsNone(lab.session_credential())

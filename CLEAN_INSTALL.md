@@ -101,10 +101,12 @@ Before a fresh install, verify that the repository audit PR has been tested and 
 
 ## Hybrid video prerequisites and fresh-device acceptance
 
-The normal installer provisions `mpv`, `ffmpeg` (including `ffprobe`), and `wlrctl` alongside Chromium, labwc and the existing systemd/DBus prerequisites. Installing these packages does not enable MPV playback or change the default Chromium renderer.
+The default installer provisions Chromium, labwc and existing system prerequisites only. Optional MPV dependencies can be provisioned explicitly with the trusted checkout's `sudo bash deploy/video-dependencies.sh --mpv` (or `PI_PLAYER_MPV_DEPS=1` at install). Installing them does not activate MPV. The optional bundle includes MPV, FFmpeg and wlrctl. The supported opt-in must be separately provisioned.
 
 Before releasing hybrid playback, validate a clean supported OS image using the documented bootstrap path, without manually installing missing packages or creating service accounts. Confirm the appliance account owns the live compositor session, its private runtime directory and Wayland socket, the user systemd manager is reachable, cgroup v2 is present, and the API and timers are healthy. Discover the UID and socket at runtime; never hard-code lab UID 1001 or loosen runtime permissions. Confirm actual video decoding and display handoff on hardware, not merely `mpv --hwdec=help`. Existing-device upgrades must provision any newly required OS dependencies before disruptive changes, preserve data and settings, and retain Chromium fallback. The shared video dependency provisioning step now runs before normal updater downtime and skips APT when all packages are installed. Rollback retains additive OS packages and restores the application/data snapshot. Clean-image and existing-device upgrade hardware acceptance remain outstanding.
 
 ### Development candidate: explicit MPV opt-in and artifact verification
 
 MPV is OFF unless the supported root-managed opt-in is explicitly provisioned. The previous lab token is intentionally not migrated; never use it for production. See docs/pp06-activation.md and docs/pp07-upgrade-rollback.md. The API now reports a startup build fingerprint and updates verify target bytes and the loaded build ID. Legacy rollback still requires physical acceptance. These instructions describe the development candidate, not an approved production rollout.
+
+PP20: Chromium-only updates do not require the optional package source. When supported MPV is explicitly opted in, prerequisites must be available before activation. Physical package installation remains a laboratory gate.
