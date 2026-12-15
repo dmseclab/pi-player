@@ -13,7 +13,12 @@ fi
 systemctl enable --now ssh seatd
 mkdir -p "$APP_DIR" "$DATA_DIR/assets" "$DATA_DIR/tmp" "$LOG_DIR" /etc/pi-player
 rsync -a --delete --exclude ".git" --exclude ".venv" --exclude "data" --exclude "*.tar.gz" ./ "$APP_DIR"/
-python3 -m venv "$APP_DIR/.venv"; "$APP_DIR/.venv/bin/pip" install --upgrade pip; "$APP_DIR/.venv/bin/pip" install -r "$APP_DIR/requirements.txt"; chown -R "$APP_USER:$APP_USER" "$APP_DIR" "$DATA_DIR" "$LOG_DIR"
+# Install only from the trusted operator-selected checkout. The runtime,
+# including root-executed watchdog code, must not be appliance-writable.
+chown -hR root:root "$APP_DIR"
+chmod -R go-w "$APP_DIR"
+python3 -m venv "$APP_DIR/.venv"; "$APP_DIR/.venv/bin/pip" install --upgrade pip; "$APP_DIR/.venv/bin/pip" install -r "$APP_DIR/requirements.txt"
+chown -R "$APP_USER:$APP_USER" "$DATA_DIR" "$LOG_DIR"
 # The installed source may replace same-timestamp Python modules.
 find -P "$APP_DIR/pi_player" -name __pycache__ -prune -exec rm -rf -- {} +
 find -P "$APP_DIR/pi_player" \( -name '*.pyc' -o -name '*.pyo' \) ! -type d -delete

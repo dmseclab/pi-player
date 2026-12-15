@@ -21,8 +21,11 @@ systemctl is-active --quiet getty@tty1.service && KIOSK_WAS_ACTIVE=1 || true
 systemctl is-active --quiet pi-player-watchdog.timer && WATCHDOG_WAS_ACTIVE=1 || true
 systemctl is-active --quiet pi-player-health.timer && HEALTH_WAS_ACTIVE=1 || true
 [[ -x "$APP_DIR/.venv/bin/python" && -d "$DATA_DIR" ]] || { echo 'Installed runtime or data directory not found' >&2; exit 1; }
-owner="$(stat -c '%u:%g' "$APP_DIR")"
-mkdir -p "$BACKUP_ROOT"; chmod 700 "$BACKUP_ROOT"
+# Root-private maintenance inputs and snapshots; never promote helper bytes
+# from the live application after its service starts.
+[[ ! -L "$APP_DIR" && ! -L "$BACKUP_ROOT" ]] || { echo 'Unsafe runtime or backup path' >&2; exit 1; }
+[[ "$(realpath "$DATA_DIR")" != "$(realpath "$APP_DIR")" && "$(realpath "$DATA_DIR")" != "$(realpath "$APP_DIR")/"* ]] || { echo 'Data must be separate from installed code' >&2; exit 1; }
+install -d -m 0700 -o root -g root "$BACKUP_ROOT"
 work="$(mktemp -d "$BACKUP_ROOT/.update-XXXXXX")"
 backup=""; changed=0; stopped=0
 resume_timers() {
@@ -53,11 +56,19 @@ verify_installed() {
   actual="$(artifact_id "$APP_DIR")" || return 1
   [[ "$actual" == "$1" ]] || { echo 'Installed application fingerprint mismatch' >&2; return 1; }
 }
+seal_runtime() {
+  chown -hR root:root "$APP_DIR" || return 1
+  chmod -R go-w "$APP_DIR" || return 1
+  local unsafe
+  unsafe="$(find -P "$APP_DIR" ! -type l \( ! -uid 0 -o -perm /022 \) -print -quit)" || return 1
+  [[ -z "$unsafe" ]] || { echo 'Installed runtime is not root controlled' >&2; return 1; }
+}
 restore_snapshot() {
   local snapshot="$1" expected
   expected="$(snapshot_id "$snapshot")" || return 1
   rsync -ac --delete "$snapshot/application/" "$APP_DIR/" || return 1
   rsync -ac --delete "$snapshot/data/" "$DATA_DIR/" || return 1
+  seal_runtime || return 1
   verify_installed "$expected"
 }
 clear_application_bytecode() {
@@ -94,9 +105,14 @@ verify_running() {
   health_check "$expected" "$build"
 }
 sync_host_helpers() {
+  local trusted_deploy="$1"
   if [[ -f /etc/systemd/system/getty@tty1.service.d/autologin.conf ]]; then
-    install -o root -g root -m 0755 "$APP_DIR/deploy/pi-player-system" /usr/local/sbin/pi-player-system || return 1
-    install -o root -g root -m 0755 "$APP_DIR/deploy/kiosk-session-cleanup.sh" /usr/local/sbin/pi-player-kiosk-cleanup || return 1
+    # The caller supplies only the verified root-private stage or snapshot.
+    for helper in pi-player-system kiosk-session-cleanup.sh; do
+      [[ -f "$trusted_deploy/$helper" && ! -L "$trusted_deploy/$helper" ]] || return 1
+    done
+    install -o root -g root -m 0755 "$trusted_deploy/pi-player-system" /usr/local/sbin/pi-player-system || return 1
+    install -o root -g root -m 0755 "$trusted_deploy/kiosk-session-cleanup.sh" /usr/local/sbin/pi-player-kiosk-cleanup || return 1
     if ! grep -Fq 'ExecStopPost=/usr/local/sbin/pi-player-kiosk-cleanup' /etc/systemd/system/getty@tty1.service.d/autologin.conf; then
       printf '\nExecStopPost=/usr/local/sbin/pi-player-kiosk-cleanup\n' >> /etc/systemd/system/getty@tty1.service.d/autologin.conf || return 1
     fi
@@ -120,7 +136,8 @@ finish_failure() {
     echo 'Update failed; restoring application and data snapshot.' >&2
     local prior_identity
     if stop_runtime && prior_identity="$(snapshot_id "$backup")" && restore_snapshot "$backup" &&
-       start_api && verify_running "$prior_identity" && sync_host_helpers; then
+       sync_host_helpers "$backup/application/deploy" &&
+       start_api && verify_running "$prior_identity"; then
       if recycle_kiosk && resume_timers; then
         echo 'Automatic rollback: restored runtime health verified; kiosk lifecycle command completed.' >&2
       else
@@ -135,7 +152,7 @@ finish_failure() {
     fi
   elif [[ $stopped == 1 ]]; then
     local original_identity
-    if original_identity="$(artifact_id "$APP_DIR")" && start_api &&
+    if original_identity="$(artifact_id "$APP_DIR")" && seal_runtime && start_api &&
        verify_running "$original_identity"; then
       if recycle_kiosk && resume_timers; then
         echo 'Original runtime restarted and verified.' >&2
@@ -158,6 +175,7 @@ if [[ ${1:-} == --rollback ]]; then
   snapshot="$(realpath "${2:?Provide the snapshot directory}")"
   [[ "$snapshot" == "$BACKUP_ROOT/"* && -f "$snapshot/complete" ]] || { echo 'Use a completed snapshot under the backup directory' >&2; rm -rf "$work"; exit 1; }
   target_identity="$(snapshot_id "$snapshot")"
+  trusted_deploy="$snapshot/application/deploy"
 else
   [[ -z ${1:-} ]] || { echo 'Usage: update.sh [--rollback /var/backups/pi-player/snapshot]' >&2; exit 1; }
   # Provision additive OS dependencies before stopping playback. Rollbacks
@@ -167,13 +185,28 @@ else
   else
     bash "$SOURCE_DIR/deploy/video-dependencies.sh"
   fi
-  # Download before downtime. Inherited proxy/pip settings apply here.
-  "$APP_DIR/.venv/bin/python" -m pip download --disable-pip-version-check -r "$SOURCE_DIR/requirements.txt" -d "$work/wheels"
-  for folder in pi_player static deploy; do [[ -d "$SOURCE_DIR/$folder" ]] || exit 1; done
-  "$APP_DIR/.venv/bin/python" -m compileall -q "$SOURCE_DIR/pi_player"
+  # Stage the trusted checkout once, verify its fingerprint, and use only
+  # this root-private copy for runtime and privileged helper installation.
   target_identity="$(artifact_id "$SOURCE_DIR")"
+  candidate="$work/candidate"
+  mkdir -m 0700 "$candidate"
+  for folder in pi_player static deploy; do
+    mkdir "$candidate/$folder"
+    rsync -ac --delete --exclude='__pycache__/' --exclude='*.pyc' --exclude='*.pyo' "$SOURCE_DIR/$folder/" "$candidate/$folder/"
+  done
+  cp "$SOURCE_DIR/requirements.txt" "$candidate/requirements.txt"
+  [[ "$(artifact_id "$candidate")" == "$target_identity" ]] || { echo 'Candidate stage fingerprint mismatch' >&2; exit 1; }
+  chown -hR root:root "$candidate"; chmod -R go-w "$candidate"
+  trusted_deploy="$candidate/deploy"
+  # Download before downtime. Inherited proxy/pip settings apply here.
+  # The existing installed environment must be a trusted known-good baseline.
+  "$APP_DIR/.venv/bin/python" -m pip download --disable-pip-version-check -r "$candidate/requirements.txt" -d "$work/wheels"
+  "$APP_DIR/.venv/bin/python" -m compileall -q "$candidate/pi_player"
 fi
 stop_runtime
+# Freeze writes to executable content before snapshot and mutation. This is
+# a migration of a known-good installed baseline, not incident remediation.
+seal_runtime
 backup="$BACKUP_ROOT/$(date +%Y%m%d-%H%M%S)-$(basename "$work")"
 mkdir -m 700 "$backup"
 cp -a "$APP_DIR" "$backup/application"
@@ -193,20 +226,21 @@ if [[ ${1:-} == --rollback ]]; then
   restore_snapshot "$snapshot"
 else
   for folder in pi_player static deploy; do
-    rsync -ac --delete --exclude='__pycache__/' "$SOURCE_DIR/$folder/" "$APP_DIR/$folder/"
+    rsync -ac --delete --exclude='__pycache__/' "$candidate/$folder/" "$APP_DIR/$folder/"
   done
-  cp "$SOURCE_DIR/requirements.txt" "$APP_DIR/requirements.txt"
+  cp "$candidate/requirements.txt" "$APP_DIR/requirements.txt"
+  seal_runtime
   "$APP_DIR/.venv/bin/python" -m pip install --disable-pip-version-check --no-index --find-links "$work/wheels" -r "$APP_DIR/requirements.txt"
-  chown -R "$owner" "$APP_DIR"
+  seal_runtime
 fi
 verify_installed "$target_identity"
 clear_application_bytecode
 expected="$(runtime_version)"
+sync_host_helpers "$trusted_deploy"
 start_api
 verify_running "$target_identity"
 # The graphical session is the sole kiosk owner; the old system-level kiosk
 # unit remains unused. Do not resume watchdog timers until recovery is checked.
-sync_host_helpers
 recycle_kiosk
 resume_timers
 echo "Verified application fingerprint: $target_identity"

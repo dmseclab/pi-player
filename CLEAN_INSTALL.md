@@ -110,3 +110,7 @@ Before releasing hybrid playback, validate a clean supported OS image using the 
 MPV is OFF unless the supported root-managed opt-in is explicitly provisioned. The previous lab token is intentionally not migrated; never use it for production. See docs/pp06-activation.md and docs/pp07-upgrade-rollback.md. The API now reports a startup build fingerprint and updates verify target bytes and the loaded build ID. Legacy rollback still requires physical acceptance. These instructions describe the development candidate, not an approved production rollout.
 
 PP20: Chromium-only updates do not require the optional package source. When supported MPV is explicitly opted in, prerequisites must be available before activation. Physical package installation remains a laboratory gate.
+
+### Runtime ownership (PP22)
+
+New installs and updates make the installed application tree (including the virtual environment and root-executed watchdog code) root-owned and remove group/other write permissions. The database, asset store and logs remain separate and owned by the existing appliance account. Normal updates stage the operator-trusted checkout in a root-private directory and verify its fingerprint before copying code and promoting host helpers; rollback promotes from the verified private snapshot before restarting the API. This assumes a trusted source checkout, existing known-good installation and root-only backup directory. It is not remediation of a compromised device or package supply chain. Use a clean trusted image instead if that assumption is uncertain.

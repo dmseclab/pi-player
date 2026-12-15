@@ -159,3 +159,20 @@ print(json.dumps(result))
         result=self.run_update('--rollback',str(snapshot))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertEqual(loaded(),'old')
+
+
+    def test_runtime_sealed_and_data_ownership_preserved(self):
+        original=(self.data/'database').stat().st_uid
+        # Existing installations used appliance-writable executable files.
+        app_file=self.app/'pi_player/__init__.py'
+        app_file.chmod(0o666)
+        result=self.run_update()
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertEqual(app_file.stat().st_uid,0)
+        self.assertEqual(app_file.stat().st_mode & 0o022,0)
+        self.assertEqual((self.data/'database').stat().st_uid,original)
+        snapshot=next(p for p in (self.root/'backups').iterdir() if (p/'complete').exists())
+        result=self.run_update('--rollback',str(snapshot))
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertEqual(app_file.stat().st_uid,0)
+        self.assertEqual(app_file.stat().st_mode & 0o022,0)
